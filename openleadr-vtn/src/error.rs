@@ -7,7 +7,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use axum_extra::extract::QueryRejection;
-use openleadr_wire::{IdentifierError, problem::Problem};
+use openleadr_wire::{IdentifierError, problem::Problem, target::TargetError};
 #[cfg(feature = "sqlx")]
 use sqlx::error::DatabaseError;
 #[cfg(feature = "sqlx")]
@@ -56,6 +56,8 @@ pub enum AppError {
     SerdeJsonBadRequest(serde_json::Error),
     #[error("Malformed Identifier: {0}")]
     Identifier(#[from] IdentifierError),
+    #[error("Malformed target: {0}")]
+    Target(#[from] TargetError),
     #[error("Method not allowed")]
     MethodNotAllowed,
     #[cfg(feature = "sqlx")]
@@ -220,6 +222,10 @@ impl AppError {
             }
             AppError::Identifier(err) => {
                 trace!(%reference, "Malformed identifier: {}", err);
+                problem(reference, StatusCode::BAD_REQUEST, Some(err.to_string()))
+            }
+            AppError::Target(err) => {
+                trace!(%reference, "Malformed target: {}", err);
                 problem(reference, StatusCode::BAD_REQUEST, Some(err.to_string()))
             }
             #[cfg(feature = "sqlx")]
