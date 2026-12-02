@@ -111,12 +111,15 @@ fn second_writer_is_refused() {
 }
 
 /// Re-appending a committed record (answer lost) is idempotent; a different
-/// input under the same number is refused.
+/// input under the same number is refused and poisons the journal (with
+/// `fail_stop` the process would exit here).
 #[test]
 fn duplicate_append_is_idempotent() {
     let Some(url) = pg_url() else { return };
     let s = stream();
-    let mut j = open(&url, &s);
+    let mut cfg = PgJournalConfig::new(&url, &s);
+    cfg.fail_stop = false;
+    let mut j = PgJournal::open(cfg).unwrap();
     j.append(&rec(1)).unwrap();
     j.append(&rec(1)).unwrap();
     let mut other = rec(1);
@@ -125,7 +128,13 @@ fn duplicate_append_is_idempotent() {
         j.append(&other).unwrap_err().kind(),
         std::io::ErrorKind::InvalidData
     );
-    assert_eq!(j.recover().unwrap().records, vec![rec(1)]);
+    assert!(
+        j.append(&rec(2)).is_err(),
+        "a poisoned journal takes no more records"
+    );
+    drop(j);
+    // A restart replays what was really committed.
+    assert_eq!(open(&url, &s).recover().unwrap().records, vec![rec(1)]);
 }
 
 /// A hole in the record numbers is reported, never silently skipped.

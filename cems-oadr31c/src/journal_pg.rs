@@ -121,6 +121,7 @@ impl PgJournal {
                         cfg,
                         conn: None,
                         unresolved: None,
+                        pid: None,
                         poisoned: None,
                     };
                     match w.connect().await {
@@ -235,10 +236,24 @@ struct Worker {
     unresolved: Option<(u64, String)>,
     /// Set once the journal holds a record the caller believes failed.
     poisoned: Option<String>,
+    /// Server pid of the current (or last dropped) connection. A connection
+    /// dropped on a client timeout may live on server side holding the stream
+    /// lock (and a pending INSERT) until TCP keepalive notices; the next
+    /// connect terminates it and waits, so its outcome is final before
+    /// `resolve` looks.
+    pid: Option<i32>,
 }
 
 fn db_err(e: sqlx::Error) -> io::Error {
     io::Error::other(format!("postgres journal: {e}"))
+}
+
+async fn try_lock(c: &mut PgConnection, stream: &str) -> io::Result<bool> {
+    sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtextextended('cems_journal:' || $1, 0))")
+        .bind(stream)
+        .fetch_one(c)
+        .await
+        .map_err(db_err)
 }
 
 fn to_i64(n: u64) -> io::Result<i64> {
@@ -262,14 +277,19 @@ impl Worker {
                 sqlx::query(ddl).execute(&mut c).await.map_err(db_err)?;
             }
         }
-        let locked: bool = sqlx::query_scalar(
-            "SELECT pg_try_advisory_lock(hashtextextended('cems_journal:' || $1, 0))",
-        )
-        .bind(&self.cfg.stream)
-        .fetch_one(&mut c)
-        .await
-        .map_err(db_err)?;
+        let stale = self.pid.take();
+        let mut locked = try_lock(&mut c, &self.cfg.stream).await?;
+        if !locked && let Some(old) = stale {
+            // Our own earlier session; end it (waits up to 5 s for it to exit).
+            let _: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1, 5000)")
+                .bind(old)
+                .fetch_one(&mut c)
+                .await
+                .map_err(db_err)?;
+            locked = try_lock(&mut c, &self.cfg.stream).await?;
+        }
         if !locked {
+            self.pid = stale;
             let _ = c.close().await;
             return Err(io::Error::new(
                 io::ErrorKind::AddrInUse,
@@ -279,6 +299,12 @@ impl Worker {
                 ),
             ));
         }
+        self.pid = Some(
+            sqlx::query_scalar("SELECT pg_backend_pid()")
+                .fetch_one(&mut c)
+                .await
+                .map_err(db_err)?,
+        );
         self.conn = Some(c);
         Ok(())
     }
@@ -366,13 +392,15 @@ impl Worker {
         }
         match self.body_at(record.n).await {
             Ok(Some(existing)) if existing == body => Ok(()),
-            Ok(Some(_)) => Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "journal record {} already holds a different input",
+            Ok(Some(_)) => {
+                // Memory and journal disagree on an acknowledged position.
+                let msg = format!(
+                    "journal record {} already holds a different input; restart required",
                     record.n
-                ),
-            )),
+                );
+                self.poisoned = Some(msg.clone());
+                Err(io::Error::new(io::ErrorKind::InvalidData, msg))
+            }
             Ok(None) => Err(err
                 .map(db_err)
                 .unwrap_or_else(|| io::Error::other("append failed"))),
