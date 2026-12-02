@@ -1,3 +1,11 @@
+> **C-EMS fork.** The `openadr31c` branch extends openleadr-rs with
+> **OpenADR3.1C**, a C-EMS extension profile of OpenADR 3.1 (EV charging
+> flexibility: station/EVSE resources, flexibility reports, dispatch commands
+> with deadline and fail-safe stop, receipts, evidence, station caps) and with
+> OpenADR 3.0.1 backward compatibility. OpenADR3.1C is **not** an OpenADR
+> Alliance release. `main` tracks upstream unchanged. See `NOTICE`.
+> Modified by C-EMS, 2026: this notice block only.
+
 ![maintenance-status](https://img.shields.io/badge/maintenance-actively--developed-brightgreen.svg)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/9656/badge)](https://www.bestpractices.dev/projects/9656)
 [![LFX Health Score](https://img.shields.io/static/v1?label=Health%20Score&message=Stable&color=0094FF&logo=linuxfoundation&logoColor=white&style=flat)](https://insights.linuxfoundation.org/project/openleadr/repository/openleadr-openleadr-rs)

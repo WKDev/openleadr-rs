@@ -1,0 +1,15 @@
+openleadr-rs (C-EMS fork, branch openadr31c)
+
+This product includes software developed by Stichting ElaadNL and
+Contributors as openleadr-rs (https://github.com/OpenLEADR/openleadr-rs),
+licensed under the Apache License 2.0 or the MIT license, at your option.
+See COPYRIGHT, LICENSE-APACHE and LICENSE-MIT.
+
+Modifications and additions on this branch are Copyright (c) 2026 C-EMS and
+are licensed under the Apache License 2.0. Modified upstream files carry a
+"Modified by C-EMS" header comment.
+
+OpenADR is a trademark of the OpenADR Alliance. OpenADR3.1C is a C-EMS
+extension profile of OpenADR 3.1; it is not an OpenADR Alliance release and
+is not certified by the OpenADR Alliance. This fork is not affiliated with or
+endorsed by the OpenLEADR project or LF Energy.
