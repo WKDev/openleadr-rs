@@ -184,7 +184,7 @@ pub struct RequestCtx<'a> {
     pub client_id: Option<String>,
     /// `venID` from a 3.0.1 `/vens/{venID}/resources` path.
     pub path_ven_id: Option<String>,
-    pub resource_kind: &'a dyn Fn(&str) -> Option<ResourceKindHint>,
+    pub resource_kind: &'a (dyn Fn(&str) -> Option<ResourceKindHint> + Sync),
 }
 
 /// Result of mapping one 3.0.1 request body.

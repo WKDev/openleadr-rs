@@ -6,6 +6,7 @@ members = [
     "openleadr-wire",
     "cems-oadr31c",
     "cems-oadr-wire-301",
+    "cems-oadr-vtn",
 ]
 exclude = []
 

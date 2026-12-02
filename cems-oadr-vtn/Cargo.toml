@@ -1,0 +1,38 @@
+[package]
+name = "cems-oadr-vtn"
+description = "OpenADR3.1C VTN gateway: version routing (3.1.0/3.0.1), profile endpoint, command tracking and webhook delivery in front of a 3.1 VTN"
+version = "0.1.0"
+edition.workspace = true
+license = "Apache-2.0"
+publish = false
+
+[features]
+default = []
+# HTTPS for upstream, IdP and webhook callbacks (needs a TLS toolchain).
+tls = ["reqwest/rustls"]
+
+[dependencies]
+cems-oadr31c = { path = "../cems-oadr31c" }
+cems-oadr-wire-301 = { path = "../cems-oadr-wire-301" }
+axum.workspace = true
+reqwest = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+http = { workspace = true }
+url = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+uuid = { workspace = true }
+base64 = "0.22"
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["full", "test-util"] }
+tempfile = "3"
+reqwest = { workspace = true }
+
+[[bin]]
+name = "cems-vtn"
+path = "src/main.rs"
