@@ -1,0 +1,29 @@
+# Copyright (c) 2026 C-EMS. Licensed under the Apache License 2.0.
+[package]
+name = "cems-oadr31c"
+description = "OpenADR3.1C (C-EMS extension profile of OpenADR 3.1): C1-C6 payload dictionary, command envelope validation, receipts, station caps, explicit per-event state machines, monotonic timers and a write-ahead journal"
+version = "0.1.0"
+edition.workspace = true
+license = "Apache-2.0"
+repository = "https://github.com/WKDev/openleadr-rs"
+publish = false
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+chrono = { workspace = true, features = ["serde"] }
+thiserror.workspace = true
+uuid.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
+
+[dev-dependencies]
+proptest = "1.6"
+tokio = { workspace = true, features = ["full", "test-util"] }
+tempfile = "3"
+
+[[bin]]
+name = "cems-journal-crash-helper"
+path = "src/bin/journal_crash_helper.rs"
+test = false
+doc = false

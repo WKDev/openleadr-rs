@@ -1,8 +1,11 @@
+# Modified by C-EMS, 2026: added cems-* workspace members (OpenADR3.1C extension crates).
 [workspace]
 members = [
     "openleadr-vtn",
     "openleadr-client",
     "openleadr-wire",
+    "cems-oadr31c",
+    "cems-oadr-wire-301",
 ]
 exclude = []
 
