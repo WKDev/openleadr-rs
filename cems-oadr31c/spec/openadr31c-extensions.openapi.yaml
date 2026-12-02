@@ -1,0 +1,2324 @@
+# OpenADR3.1C payload dictionary and profile constraints. Keep in step with README.md appendix C.
+openapi: 3.1.0
+jsonSchemaDialect: https://spec.openapis.org/oas/3.1/dialect/base
+info:
+  title: OpenADR3.1C extensions (C-EMS extension profile of OpenADR 3.1)
+  version: openadr31c-v1
+  summary: C1-C6 private-string payloads and profile constraints over OpenADR 3.1.0 base objects, with OpenADR 3.0.1 backward-compatible
+    forms.
+  description: 'OpenADR is a trademark of the OpenADR Alliance. OpenADR3.1C is NOT an OpenADR Alliance release; it is a C-EMS
+    extension profile of OpenADR 3.1 that stays wire-compatible with OpenADR 3.1.0 base objects and serves OpenADR 3.0.1 peers
+    through a mapping (section 13). It uses private strings only (no model extensions). Base schemas are referenced by URL
+    and not copied. Specification: README.md next to this file.'
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+externalDocs:
+  description: OpenADR 3.1.0 OpenAPI (public mirror of the Alliance specification)
+  url: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml
+servers:
+- url: https://vtn.example.com/openadr3/3.1.0
+  description: Placeholder, OpenADR 3.1.0 base path
+- url: https://vtn.example.com/openadr3/3.0.1
+  description: Placeholder, OpenADR 3.0.1 base path
+security:
+- oAuth2ClientCredentials: []
+paths:
+  /x-cems/v1/profile:
+    get:
+      operationId: getCemsProfile
+      summary: Supported OpenADR3.1C profiles, extensions and payload dictionary version (VTN, read-only).
+      parameters:
+      - name: programID
+        in: query
+        required: false
+        schema:
+          type: string
+        description: Return that program rules (needed by 3.0.1 peers).
+      tags:
+      - C5
+      responses:
+        '200':
+          description: Profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CemsProfile'
+              example:
+                profiles:
+                - openadr31c-v1
+                extensions:
+                - C1
+                - C2
+                - C3
+                - C4
+                - C5
+                - C6
+                baseVersions:
+                - version: 3.1.0
+                  basePath: /openadr3/3.1.0
+                  openapi: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml
+                - version: 3.0.1
+                  basePath: /openadr3/3.0.1
+                  openapi: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.0.1/openadr3.yaml
+                baseSpecification:
+                  name: OpenADR
+                  version: 3.1.0
+                  openapi: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml
+                dictionaryVersion: '2026-12-02'
+                notifiers:
+                - WEBHOOK
+                defaults:
+                  maxTtl: PT120S
+                  maxCapTtl: PT1H
+                  capRamp: PT10S
+                  retention: PT72H
+                  freshness: PT30S
+                  livenessTimeout: PT30S
+                  toleranceKw: 2.0
+                  tolerancePct: 2
+        '401':
+          description: Unauthorized
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/CemsProblem'
+        '500':
+          description: Internal
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/CemsProblem'
+x-cems-profiled-operations:
+- operation: POST /resources
+  role: VEN
+  body: '#/components/schemas/CemsStationResource | #/components/schemas/CemsEvseResource'
+- operation: PUT /resources/{resourceID}
+  role: BL
+  note: 'BL_RESOURCE_REQUEST adding x-cems:evse:, x-cems:station:, x-cems:mode: targets'
+- operation: POST /vens
+  role: VEN
+  body: '#/components/schemas/CemsVen'
+- operation: POST /programs
+  role: BL
+  body: '#/components/schemas/CemsProgram'
+- operation: POST /events
+  role: BL
+  body: '#/components/schemas/CemsCommandEvent | #/components/schemas/CemsStationCapEvent | #/components/schemas/CemsFlexRequestEvent
+    | #/components/schemas/CemsHeartbeatEvent'
+- operation: POST /openadr3/3.0.1/events
+  role: BL
+  body: '#/components/schemas/CemsCommandEvent301 | #/components/schemas/CemsStationCapEvent301'
+  note: Same store as 3.1.0; targets mapped per section 13.3
+- operation: POST /openadr3/3.0.1/reports
+  role: VEN
+  body: '#/components/schemas/CemsReport301'
+- operation: POST /openadr3/3.0.1/auth/token
+  role: VEN
+  note: VTN relays to the IdP; 3.0.1 has no /auth/server
+- operation: PUT /events/{eventID}
+  role: BL
+  note: Heartbeat event only. Command events are never updated.
+- operation: DELETE /events/{eventID}
+  role: BL
+  note: Cancels a command; VEN stops immediately (CANCELLED VTN_CANCELLED).
+- operation: POST /reports
+  role: VEN
+  body: '#/components/schemas/CemsFlexReport | #/components/schemas/CemsReceiptReport | #/components/schemas/CemsEvidenceReport'
+- operation: POST /subscriptions
+  role: VEN
+  note: objects [EVENT], operations [CREATE, UPDATE, DELETE], HTTPS callbackUrl, bearerToken
+components:
+  securitySchemes:
+    oAuth2ClientCredentials:
+      type: oauth2
+      description: Token URL is discovered with GET /auth/server (OpenADR 3.1.0); 3.0.1 peers use the VTN relay POST /openadr3/3.0.1/auth/token.
+        Deployment token URLs are configuration, not part of this file. Scopes are the base 3.1 scopes; this profile adds
+        none.
+      flows:
+        clientCredentials:
+          tokenUrl: https://idp.example.com/token
+          scopes:
+            read_all: BL
+            read_targets: VEN
+            read_ven_objects: VEN
+            write_programs: BL
+            write_events: BL
+            write_reports: VEN
+            write_subscriptions: BL and VEN
+            write_vens: BL and VEN
+  schemas:
+    Cems_RESOURCE_KIND:
+      title: X_CEMS_RESOURCE_KIND
+      description: '[C1, attribute] Resource kind.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_RESOURCE_KIND
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            enum:
+            - STATION
+            - EVSE
+          maxItems: 1
+    Cems_PARENT:
+      title: X_CEMS_PARENT
+      description: '[C1, attribute] EVSE only: resourceName of the parent station.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_PARENT
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+          maxItems: 1
+    Cems_EVSE_MODE:
+      title: X_CEMS_EVSE_MODE
+      description: '[C1, attribute] EVSE direction capability.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_EVSE_MODE
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            enum:
+            - CHARGE_ONLY
+            - V2G
+          maxItems: 1
+    Cems_MIN_ACTIVE_KW:
+      title: X_CEMS_MIN_ACTIVE_KW
+      description: '[C1, attribute] Smallest non-zero magnitude the EVSE can follow.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_MIN_ACTIVE_KW
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: number
+            minimum: 0
+          maxItems: 1
+      x-cems-units: KW
+    Cems_OCPP_VERSION:
+      title: X_CEMS_OCPP_VERSION
+      description: '[C1, attribute] Diagnostic.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_OCPP_VERSION
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            enum:
+            - 1.6J
+            - 2.0.1
+            - '2.1'
+          maxItems: 1
+    Cems_PCC_METER:
+      title: X_CEMS_PCC_METER
+      description: '[C1, attribute] Station PCC meter provenance.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_PCC_METER
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            enum:
+            - FIELD
+            - SIL_SYNTHETIC
+            - ABSENT
+          maxItems: 1
+    Cems_PROFILE:
+      title: X_CEMS_PROFILE
+      description: '[C5, attribute] Program: offered profile. VEN: supported profiles.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_PROFILE
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            pattern: ^openadr31c-v[0-9]+$
+    Cems_BASE_VERSIONS:
+      title: X_CEMS_BASE_VERSIONS
+      description: '[C5, attribute] VEN: OpenADR base versions the VEN speaks (section 13).'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_BASE_VERSIONS
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            enum:
+            - 3.1.0
+            - 3.0.1
+    Cems_MAX_CAP_TTL:
+      title: X_CEMS_MAX_CAP_TTL
+      description: '[C6, attribute] Program: upper bound of a station cap duration. Default PT1H.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_MAX_CAP_TTL
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            pattern: ^P
+          maxItems: 1
+    Cems_CAP_RAMP:
+      title: X_CEMS_CAP_RAMP
+      description: '[C6, attribute] Program: grace after the last OCPP ACK before cap verdicts. Default PT10S.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_CAP_RAMP
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            pattern: ^P
+          maxItems: 1
+    Cems_EXTENSIONS:
+      title: X_CEMS_EXTENSIONS
+      description: '[C5, attribute] Program: extensions in force.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_EXTENSIONS
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            enum:
+            - C1
+            - C2
+            - C3
+            - C4
+            - C5
+            - C6
+    Cems_MAX_TTL:
+      title: X_CEMS_MAX_TTL
+      description: '[C3, attribute] Program: upper bound of a command event duration. Default PT120S.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_MAX_TTL
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            pattern: ^P
+          maxItems: 1
+    Cems_FRESHNESS:
+      title: X_CEMS_FRESHNESS
+      description: '[C2, attribute] Program: validity of a measurement or offer. Default PT30S.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_FRESHNESS
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            pattern: ^P
+          maxItems: 1
+    Cems_LIVENESS_TIMEOUT:
+      title: X_CEMS_LIVENESS_TIMEOUT
+      description: '[C5, attribute] Program: heartbeat loss timeout. Default PT30S.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_LIVENESS_TIMEOUT
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            pattern: ^P
+          maxItems: 1
+    Cems_TOLERANCE_KW:
+      title: X_CEMS_TOLERANCE_KW
+      description: '[C4, attribute] Program: absolute PCC verdict tolerance. Default 2.0.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_TOLERANCE_KW
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: number
+            minimum: 0
+          maxItems: 1
+      x-cems-units: KW
+    Cems_TOLERANCE_PCT:
+      title: X_CEMS_TOLERANCE_PCT
+      description: '[C4, attribute] Program: relative PCC verdict tolerance. Default 2.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_TOLERANCE_PCT
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: number
+            minimum: 0
+          maxItems: 1
+      x-cems-units: PERCENT
+    Cems_COMMAND_ID:
+      title: X_CEMS_COMMAND_ID
+      description: '[C3, event+report] Idempotency key, equals core.command id.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_COMMAND_ID
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            format: uuid
+          maxItems: 1
+    Cems_TRANSACTION_ID:
+      title: X_CEMS_TRANSACTION_ID
+      description: '[C2, event+report] OCPP transaction the offer, command or measurement is bound to.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_TRANSACTION_ID
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+          maxItems: 1
+    Cems_SETPOINT_KW:
+      title: X_CEMS_SETPOINT_KW
+      description: '[C3, event] GEN_POSITIVE: discharge positive, charge negative, 0 stops.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_SETPOINT_KW
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: number
+          maxItems: 1
+      x-cems-units: KW
+    Cems_FALLBACK:
+      title: X_CEMS_FALLBACK
+      description: '[C3, event] Behaviour at deadline or liveness loss.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_FALLBACK
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            enum:
+            - STOP
+          maxItems: 1
+    Cems_RELEASE_TO:
+      title: X_CEMS_RELEASE_TO
+      description: '[C3, event] Behaviour after a normal expiry stop.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_RELEASE_TO
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            enum:
+            - NORMAL_CHARGING
+            - HOLD_ZERO
+          maxItems: 1
+    Cems_CLAMP_POLICY:
+      title: X_CEMS_CLAMP_POLICY
+      description: '[C3, event] Default CLAMP_TO_OFFER.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_CLAMP_POLICY
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            enum:
+            - CLAMP_TO_OFFER
+            - REJECT
+          maxItems: 1
+    Cems_CONTROL_CONTRACT:
+      title: X_CEMS_CONTROL_CONTRACT
+      description: '[C3, event] Market control contract, e.g. example-contract-v1.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_CONTROL_CONTRACT
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+          maxItems: 1
+    Cems_SUPERSEDES:
+      title: X_CEMS_SUPERSEDES
+      description: '[C3, event] Event ID of the command this one replaces.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_SUPERSEDES
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+          maxItems: 1
+    Cems_FLEX_REQUEST:
+      title: X_CEMS_FLEX_REQUEST
+      description: '[C2, event] Marks the long-lived flexibility request event.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_FLEX_REQUEST
+        values:
+          type: array
+          minItems: 1
+          items:
+            const: true
+          maxItems: 1
+    Cems_HEARTBEAT_AT:
+      title: X_CEMS_HEARTBEAT_AT
+      description: '[C5, event] Latest MEASURED_AT the BL committed for this VEN.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_HEARTBEAT_AT
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            format: date-time
+          maxItems: 1
+    Cems_HEARTBEAT_SEQ:
+      title: X_CEMS_HEARTBEAT_SEQ
+      description: '[C5, event] Monotonic heartbeat counter.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_HEARTBEAT_SEQ
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: integer
+            minimum: 0
+          maxItems: 1
+    Cems_IMPORT_CAP_KW:
+      title: X_CEMS_IMPORT_CAP_KW
+      description: '[C6, event] Station cap: max EV-total charge magnitude.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_IMPORT_CAP_KW
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: number
+            minimum: 0
+          maxItems: 1
+      x-cems-units: KW
+    Cems_EXPORT_CAP_KW:
+      title: X_CEMS_EXPORT_CAP_KW
+      description: '[C6, event] Station cap: max EV-total discharge magnitude. 0 forbids export.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_EXPORT_CAP_KW
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: number
+            minimum: 0
+          maxItems: 1
+      x-cems-units: KW
+    Cems_CAP_SCOPE:
+      title: X_CEMS_CAP_SCOPE
+      description: '[C6, event] v1 scope: all EVSEs of the station (commanded and natural).'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_CAP_SCOPE
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            enum:
+            - EV_TOTAL
+          maxItems: 1
+    Cems_CAP_ON_LINK_LOSS:
+      title: X_CEMS_CAP_ON_LINK_LOSS
+      description: '[C6, event] Cap stays in force on liveness loss until its deadline.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_CAP_ON_LINK_LOSS
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            enum:
+            - HOLD_UNTIL_DEADLINE
+          maxItems: 1
+    Cems_APPLIED_IMPORT_CAP_KW:
+      title: X_CEMS_APPLIED_IMPORT_CAP_KW
+      description: '[C6, report] Import cap the VEN can actually hold (CLAMPED).'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_APPLIED_IMPORT_CAP_KW
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: number
+            minimum: 0
+          maxItems: 1
+      x-cems-units: KW
+    Cems_APPLIED_EXPORT_CAP_KW:
+      title: X_CEMS_APPLIED_EXPORT_CAP_KW
+      description: '[C6, report] Export cap the VEN can actually hold (CLAMPED).'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_APPLIED_EXPORT_CAP_KW
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: number
+            minimum: 0
+          maxItems: 1
+      x-cems-units: KW
+    Cems_SESSION_ID:
+      title: X_CEMS_SESSION_ID
+      description: '[C2, report] CSMS session ID.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_SESSION_ID
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+          maxItems: 1
+    Cems_CHARGE_AVAILABLE_KW:
+      title: X_CEMS_CHARGE_AVAILABLE_KW
+      description: '[C2, report] Charge magnitude available now.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_CHARGE_AVAILABLE_KW
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: number
+            minimum: 0
+          maxItems: 1
+      x-cems-units: KW
+    Cems_DISCHARGE_AVAILABLE_KW:
+      title: X_CEMS_DISCHARGE_AVAILABLE_KW
+      description: '[C2, report] Discharge magnitude available now. 0 for CHARGE_ONLY.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_DISCHARGE_AVAILABLE_KW
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: number
+            minimum: 0
+          maxItems: 1
+      x-cems-units: KW
+    Cems_POWER_KW:
+      title: X_CEMS_POWER_KW
+      description: '[C2, report] Measured power, GEN_POSITIVE.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_POWER_KW
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: number
+          maxItems: 1
+      x-cems-units: KW
+    Cems_CONTROLLABLE:
+      title: X_CEMS_CONTROLLABLE
+      description: '[C2, report] VPP commands allowed for this session.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_CONTROLLABLE
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: boolean
+          maxItems: 1
+    Cems_V2G_CONSENT:
+      title: X_CEMS_V2G_CONSENT
+      description: '[C2, report] Customer V2G consent.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_V2G_CONSENT
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: boolean
+          maxItems: 1
+    Cems_SOC_MEASURED_AT:
+      title: X_CEMS_SOC_MEASURED_AT
+      description: '[C2, report] Source time of STORAGE_CHARGE_LEVEL.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_SOC_MEASURED_AT
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            format: date-time
+          maxItems: 1
+    Cems_MIN_SOC_PCT:
+      title: X_CEMS_MIN_SOC_PCT
+      description: '[C2, report] Customer minimum SoC.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_MIN_SOC_PCT
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: number
+            minimum: 0
+            maximum: 100
+          maxItems: 1
+      x-cems-units: PERCENT
+    Cems_TARGET_SOC_PCT:
+      title: X_CEMS_TARGET_SOC_PCT
+      description: '[C2, report] Customer target SoC.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_TARGET_SOC_PCT
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: number
+            minimum: 0
+            maximum: 100
+          maxItems: 1
+      x-cems-units: PERCENT
+    Cems_DEPARTURE_AT:
+      title: X_CEMS_DEPARTURE_AT
+      description: '[C2, report] Planned departure.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_DEPARTURE_AT
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            format: date-time
+          maxItems: 1
+    Cems_ENERGY_NEED_KWH:
+      title: X_CEMS_ENERGY_NEED_KWH
+      description: '[C2, report] Energy to reach target SoC.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_ENERGY_NEED_KWH
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: number
+            minimum: 0
+          maxItems: 1
+      x-cems-units: KWH
+    Cems_MEASURED_AT:
+      title: X_CEMS_MEASURED_AT
+      description: '[C2, report] Source time of the measurement.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_MEASURED_AT
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            format: date-time
+          maxItems: 1
+    Cems_VALID_UNTIL:
+      title: X_CEMS_VALID_UNTIL
+      description: '[C2, report] Offer expiry, at most MEASURED_AT plus X_CEMS_FRESHNESS.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_VALID_UNTIL
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            format: date-time
+          maxItems: 1
+    Cems_UNAVAILABLE_REASON:
+      title: X_CEMS_UNAVAILABLE_REASON
+      description: '[C2, report] Required when both available values are 0.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_UNAVAILABLE_REASON
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            enum:
+            - NO_SESSION
+            - DISCONNECTED
+            - NO_CONSENT
+            - CARD_SUSPENDED
+            - VPP_LINK_STOPPED
+            - VPP_LINK_LOST
+            - DEPARTURE
+            - SOC_UNAVAILABLE
+            - TARGET_SOC
+            - BATTERY_CAPACITY_UNKNOWN
+            - NO_FLEXIBILITY
+            - STOP_PENDING
+            - CHARGER_FAULTED
+            - CHARGER_STATUS_UNVERIFIED
+          maxItems: 1
+    Cems_RECEIPT_SEQ:
+      title: X_CEMS_RECEIPT_SEQ
+      description: '[C3, report] Receipt order within one command.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_RECEIPT_SEQ
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: integer
+            minimum: 1
+          maxItems: 1
+    Cems_RECEIPT_STATE:
+      title: X_CEMS_RECEIPT_STATE
+      description: '[C3, report] Command receipt state.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_RECEIPT_STATE
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            enum:
+            - ACCEPTED
+            - CLAMPED
+            - REJECTED
+            - EXPIRED
+            - SUPERSEDED
+            - CANCELLED
+          maxItems: 1
+    Cems_REQUESTED_KW:
+      title: X_CEMS_REQUESTED_KW
+      description: '[C3, report] Requested setpoint.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_REQUESTED_KW
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: number
+          maxItems: 1
+      x-cems-units: KW
+    Cems_APPLIED_KW:
+      title: X_CEMS_APPLIED_KW
+      description: '[C3, report] Installed setpoint. Differs from requested only when CLAMPED.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_APPLIED_KW
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: number
+          maxItems: 1
+      x-cems-units: KW
+    Cems_ACCEPTED_AT:
+      title: X_CEMS_ACCEPTED_AT
+      description: '[C3, report]'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_ACCEPTED_AT
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            format: date-time
+          maxItems: 1
+    Cems_OCPP_ACK_AT:
+      title: X_CEMS_OCPP_ACK_AT
+      description: '[C3, report] OCPP protocol acceptance of the charging profile.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_OCPP_ACK_AT
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            format: date-time
+          maxItems: 1
+    Cems_OCPP_ACK_LATENCY_MS:
+      title: X_CEMS_OCPP_ACK_LATENCY_MS
+      description: '[C3, report]'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_OCPP_ACK_LATENCY_MS
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: integer
+            minimum: 0
+          maxItems: 1
+    Cems_OCPP_ACK_OVERDUE:
+      title: X_CEMS_OCPP_ACK_OVERDUE
+      description: '[C3, report]'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_OCPP_ACK_OVERDUE
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: boolean
+          maxItems: 1
+    Cems_REASON_CODE:
+      title: X_CEMS_REASON_CODE
+      description: '[C3, report] Rejection or cancellation reason.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_REASON_CODE
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            enum:
+            - UNKNOWN_RESOURCE
+            - SESSION_MISMATCH
+            - NO_SESSION
+            - DISCONNECTED
+            - CHARGER_FAULTED
+            - NO_CONSENT
+            - CARD_SUSPENDED
+            - VPP_LINK_STOPPED
+            - VPP_LINK_LOST
+            - STOP_PENDING
+            - V2G_COMMAND_IN_PROGRESS
+            - STATION_CAP
+            - CAP_SCOPE_UNSUPPORTED
+            - CHARGE_LIMIT
+            - DISCHARGE_LIMIT
+            - BELOW_MIN_ACTIVE
+            - V2G_ENERGY_BUDGET
+            - INVALID_POWER
+            - EXPIRED_OR_INVALID_TTL
+            - DEADLINE_REQUIRED
+            - CONTRACT_VERSION
+            - PRIORITY
+            - ID_CONFLICT
+            - OCPP_REJECTED
+            - OCPP_TIMEOUT
+            - INTERNAL
+            - VTN_CANCELLED
+            - SESSION_ENDED
+            - RESTART_STOP
+          maxItems: 1
+    Cems_REASON_DETAIL:
+      title: X_CEMS_REASON_DETAIL
+      description: '[C3, report] Human-readable detail, e.g. NO_CONSENT.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_REASON_DETAIL
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+          maxItems: 1
+    Cems_ENDED_AT:
+      title: X_CEMS_ENDED_AT
+      description: '[C3, report]'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_ENDED_AT
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            format: date-time
+          maxItems: 1
+    Cems_FALLBACK_ACK_AT:
+      title: X_CEMS_FALLBACK_ACK_AT
+      description: '[C3, report] OCPP acknowledgement of the fallback stop.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_FALLBACK_ACK_AT
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            format: date-time
+          maxItems: 1
+    Cems_SUPERSEDED_BY:
+      title: X_CEMS_SUPERSEDED_BY
+      description: '[C3, report] Event ID of the replacing command.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_SUPERSEDED_BY
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+          maxItems: 1
+    Cems_PCC_POWER_KW:
+      title: X_CEMS_PCC_POWER_KW
+      description: '[C4, report] Station PCC net power, GEN_POSITIVE.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_PCC_POWER_KW
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: number
+          maxItems: 1
+      x-cems-units: KW
+    Cems_CUSTOMER_LOAD_KW:
+      title: X_CEMS_CUSTOMER_LOAD_KW
+      description: '[C4, report] Non-charging site load, GEN_POSITIVE (so not positive).'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_CUSTOMER_LOAD_KW
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: number
+            maximum: 0
+          maxItems: 1
+      x-cems-units: KW
+    Cems_PROVENANCE:
+      title: X_CEMS_PROVENANCE
+      description: '[C4, report]'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_PROVENANCE
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            enum:
+            - FIELD
+            - SIL_SYNTHETIC
+          maxItems: 1
+    Cems_EVSE_POWER_KW:
+      title: X_CEMS_EVSE_POWER_KW
+      description: '[C4, report] EVSE measured power, GEN_POSITIVE.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_EVSE_POWER_KW
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: number
+          maxItems: 1
+      x-cems-units: KW
+    Cems_EVSE_IMPORT_WH:
+      title: X_CEMS_EVSE_IMPORT_WH
+      description: '[C4, report] Cumulative import register, Wh.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_EVSE_IMPORT_WH
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: number
+            minimum: 0
+          maxItems: 1
+    Cems_EVSE_EXPORT_WH:
+      title: X_CEMS_EVSE_EXPORT_WH
+      description: '[C4, report] Cumulative export register, Wh.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_EVSE_EXPORT_WH
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: number
+            minimum: 0
+          maxItems: 1
+    Cems_RECEIVED_AT:
+      title: X_CEMS_RECEIVED_AT
+      description: '[C4, report] CSMS receipt time; must not precede MEASURED_AT.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_RECEIVED_AT
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            format: date-time
+          maxItems: 1
+    CemsValuesMap:
+      description: Any C extension valuesMap. Base 3.1 valuesMap entries are validated by the base schema instead.
+      oneOf:
+      - $ref: '#/components/schemas/Cems_RESOURCE_KIND'
+      - $ref: '#/components/schemas/Cems_PARENT'
+      - $ref: '#/components/schemas/Cems_EVSE_MODE'
+      - $ref: '#/components/schemas/Cems_MIN_ACTIVE_KW'
+      - $ref: '#/components/schemas/Cems_OCPP_VERSION'
+      - $ref: '#/components/schemas/Cems_PCC_METER'
+      - $ref: '#/components/schemas/Cems_PROFILE'
+      - $ref: '#/components/schemas/Cems_BASE_VERSIONS'
+      - $ref: '#/components/schemas/Cems_MAX_CAP_TTL'
+      - $ref: '#/components/schemas/Cems_CAP_RAMP'
+      - $ref: '#/components/schemas/Cems_EXTENSIONS'
+      - $ref: '#/components/schemas/Cems_MAX_TTL'
+      - $ref: '#/components/schemas/Cems_FRESHNESS'
+      - $ref: '#/components/schemas/Cems_LIVENESS_TIMEOUT'
+      - $ref: '#/components/schemas/Cems_TOLERANCE_KW'
+      - $ref: '#/components/schemas/Cems_TOLERANCE_PCT'
+      - $ref: '#/components/schemas/Cems_COMMAND_ID'
+      - $ref: '#/components/schemas/Cems_TRANSACTION_ID'
+      - $ref: '#/components/schemas/Cems_SETPOINT_KW'
+      - $ref: '#/components/schemas/Cems_FALLBACK'
+      - $ref: '#/components/schemas/Cems_RELEASE_TO'
+      - $ref: '#/components/schemas/Cems_CLAMP_POLICY'
+      - $ref: '#/components/schemas/Cems_CONTROL_CONTRACT'
+      - $ref: '#/components/schemas/Cems_SUPERSEDES'
+      - $ref: '#/components/schemas/Cems_FLEX_REQUEST'
+      - $ref: '#/components/schemas/Cems_HEARTBEAT_AT'
+      - $ref: '#/components/schemas/Cems_HEARTBEAT_SEQ'
+      - $ref: '#/components/schemas/Cems_IMPORT_CAP_KW'
+      - $ref: '#/components/schemas/Cems_EXPORT_CAP_KW'
+      - $ref: '#/components/schemas/Cems_CAP_SCOPE'
+      - $ref: '#/components/schemas/Cems_CAP_ON_LINK_LOSS'
+      - $ref: '#/components/schemas/Cems_APPLIED_IMPORT_CAP_KW'
+      - $ref: '#/components/schemas/Cems_APPLIED_EXPORT_CAP_KW'
+      - $ref: '#/components/schemas/Cems_SESSION_ID'
+      - $ref: '#/components/schemas/Cems_CHARGE_AVAILABLE_KW'
+      - $ref: '#/components/schemas/Cems_DISCHARGE_AVAILABLE_KW'
+      - $ref: '#/components/schemas/Cems_POWER_KW'
+      - $ref: '#/components/schemas/Cems_CONTROLLABLE'
+      - $ref: '#/components/schemas/Cems_V2G_CONSENT'
+      - $ref: '#/components/schemas/Cems_SOC_MEASURED_AT'
+      - $ref: '#/components/schemas/Cems_MIN_SOC_PCT'
+      - $ref: '#/components/schemas/Cems_TARGET_SOC_PCT'
+      - $ref: '#/components/schemas/Cems_DEPARTURE_AT'
+      - $ref: '#/components/schemas/Cems_ENERGY_NEED_KWH'
+      - $ref: '#/components/schemas/Cems_MEASURED_AT'
+      - $ref: '#/components/schemas/Cems_VALID_UNTIL'
+      - $ref: '#/components/schemas/Cems_UNAVAILABLE_REASON'
+      - $ref: '#/components/schemas/Cems_RECEIPT_SEQ'
+      - $ref: '#/components/schemas/Cems_RECEIPT_STATE'
+      - $ref: '#/components/schemas/Cems_REQUESTED_KW'
+      - $ref: '#/components/schemas/Cems_APPLIED_KW'
+      - $ref: '#/components/schemas/Cems_ACCEPTED_AT'
+      - $ref: '#/components/schemas/Cems_OCPP_ACK_AT'
+      - $ref: '#/components/schemas/Cems_OCPP_ACK_LATENCY_MS'
+      - $ref: '#/components/schemas/Cems_OCPP_ACK_OVERDUE'
+      - $ref: '#/components/schemas/Cems_REASON_CODE'
+      - $ref: '#/components/schemas/Cems_REASON_DETAIL'
+      - $ref: '#/components/schemas/Cems_ENDED_AT'
+      - $ref: '#/components/schemas/Cems_FALLBACK_ACK_AT'
+      - $ref: '#/components/schemas/Cems_SUPERSEDED_BY'
+      - $ref: '#/components/schemas/Cems_PCC_POWER_KW'
+      - $ref: '#/components/schemas/Cems_CUSTOMER_LOAD_KW'
+      - $ref: '#/components/schemas/Cems_PROVENANCE'
+      - $ref: '#/components/schemas/Cems_EVSE_POWER_KW'
+      - $ref: '#/components/schemas/Cems_EVSE_IMPORT_WH'
+      - $ref: '#/components/schemas/Cems_EVSE_EXPORT_WH'
+      - $ref: '#/components/schemas/Cems_RECEIVED_AT'
+    CemsStationResource:
+      description: C1 station resource registration (VEN_RESOURCE_REQUEST).
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/VenResourceRequest
+      - type: object
+        required:
+        - attributes
+        properties:
+          attributes:
+            type: array
+            allOf:
+            - contains:
+                type: object
+                properties:
+                  type:
+                    const: X_CEMS_RESOURCE_KIND
+                required:
+                - type
+            - contains:
+                type: object
+                properties:
+                  type:
+                    const: MAX_POWER_CONSUMPTION
+                required:
+                - type
+            - contains:
+                type: object
+                properties:
+                  type:
+                    const: MAX_POWER_EXPORT
+                required:
+                - type
+            - contains:
+                type: object
+                properties:
+                  type:
+                    const: X_CEMS_PCC_METER
+                required:
+                - type
+    CemsEvseResource:
+      description: C1 EVSE resource registration (VEN_RESOURCE_REQUEST). CHARGE_ONLY requires MAX_POWER_EXPORT 0 (checked
+        by BL).
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/VenResourceRequest
+      - type: object
+        required:
+        - attributes
+        properties:
+          attributes:
+            type: array
+            allOf:
+            - contains:
+                type: object
+                properties:
+                  type:
+                    const: X_CEMS_RESOURCE_KIND
+                required:
+                - type
+            - contains:
+                type: object
+                properties:
+                  type:
+                    const: X_CEMS_PARENT
+                required:
+                - type
+            - contains:
+                type: object
+                properties:
+                  type:
+                    const: X_CEMS_EVSE_MODE
+                required:
+                - type
+            - contains:
+                type: object
+                properties:
+                  type:
+                    const: MAX_POWER_CONSUMPTION
+                required:
+                - type
+            - contains:
+                type: object
+                properties:
+                  type:
+                    const: MAX_POWER_EXPORT
+                required:
+                - type
+    CemsVen:
+      description: C5 VEN registration advertising supported profiles.
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/VenVenRequest
+      - type: object
+        required:
+        - attributes
+        properties:
+          attributes:
+            type: array
+            allOf:
+            - contains:
+                type: object
+                properties:
+                  type:
+                    const: X_CEMS_PROFILE
+                required:
+                - type
+    CemsProgram:
+      description: C5 program carrying profile, extensions and numeric rules as attributes.
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/programRequest
+      - type: object
+        required:
+        - attributes
+        properties:
+          attributes:
+            type: array
+            allOf:
+            - contains:
+                type: object
+                properties:
+                  type:
+                    const: X_CEMS_PROFILE
+                required:
+                - type
+            - contains:
+                type: object
+                properties:
+                  type:
+                    const: X_CEMS_EXTENSIONS
+                required:
+                - type
+    CemsCommandEvent:
+      description: 'C3 dispatch command: exactly one EVSE target, absolute deadline = intervalPeriod.start + intervalPeriod.duration,
+        one interval. The body is never updated; replace with a new event carrying X_CEMS_SUPERSEDES.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/eventRequest
+      - type: object
+        required:
+        - programID
+        - eventName
+        - priority
+        - targets
+        - intervalPeriod
+        - intervals
+        properties:
+          targets:
+            type: array
+            minItems: 1
+            maxItems: 1
+            items:
+              type: string
+              pattern: '^x-cems:evse:'
+          intervalPeriod:
+            type: object
+            required:
+            - start
+            - duration
+          intervals:
+            type: array
+            minItems: 1
+            maxItems: 1
+            items:
+              type: object
+              properties:
+                payloads:
+                  type: array
+                  allOf:
+                  - contains:
+                      type: object
+                      properties:
+                        type:
+                          const: X_CEMS_COMMAND_ID
+                      required:
+                      - type
+                  - contains:
+                      type: object
+                      properties:
+                        type:
+                          const: X_CEMS_TRANSACTION_ID
+                      required:
+                      - type
+                  - contains:
+                      type: object
+                      properties:
+                        type:
+                          const: X_CEMS_SETPOINT_KW
+                      required:
+                      - type
+                  - contains:
+                      type: object
+                      properties:
+                        type:
+                          const: X_CEMS_FALLBACK
+                      required:
+                      - type
+    CemsStationCapEvent:
+      description: C6 station (PCC) cap on the EV total. Always overrides EVSE setpoints of the station; several caps combine
+        by minimum per direction. VEN allocates within the cap.
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/eventRequest
+      - type: object
+        required:
+        - programID
+        - eventName
+        - targets
+        - intervalPeriod
+        - intervals
+        properties:
+          targets:
+            type: array
+            minItems: 1
+            maxItems: 1
+            items:
+              type: string
+              pattern: '^x-cems:station:'
+          intervalPeriod:
+            type: object
+            required:
+            - start
+            - duration
+          intervals:
+            type: array
+            minItems: 1
+            maxItems: 1
+            items:
+              type: object
+              properties:
+                payloads:
+                  type: array
+                  allOf:
+                  - contains:
+                      type: object
+                      properties:
+                        type:
+                          const: X_CEMS_COMMAND_ID
+                      required:
+                      - type
+                  - contains:
+                      type: object
+                      properties:
+                        type:
+                          const: X_CEMS_CAP_SCOPE
+                      required:
+                      - type
+                  - contains:
+                      type: object
+                      properties:
+                        type:
+                          const: X_CEMS_FALLBACK
+                      required:
+                      - type
+                  - contains:
+                      type: object
+                      properties:
+                        type:
+                          const: X_CEMS_CAP_ON_LINK_LOSS
+                      required:
+                      - type
+                  anyOf:
+                  - contains:
+                      type: object
+                      properties:
+                        type:
+                          const: X_CEMS_IMPORT_CAP_KW
+                      required:
+                      - type
+                  - contains:
+                      type: object
+                      properties:
+                        type:
+                          const: X_CEMS_EXPORT_CAP_KW
+                      required:
+                      - type
+    CemsTarget301:
+      description: 'OpenADR 3.0.1 form of x-cems targets (section 13.3): x-cems:evse:N -> X_CEMS_EVSE, x-cems:station:N ->
+        X_CEMS_STATION, x-cems:mode:M -> X_CEMS_MODE, x-cems:ven:V -> X_CEMS_VEN, other -> X_CEMS_TARGET.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.0.1/openadr3.yaml#/components/schemas/valuesMap
+      - type: object
+        properties:
+          type:
+            type: string
+            enum:
+            - X_CEMS_EVSE
+            - X_CEMS_STATION
+            - X_CEMS_MODE
+            - X_CEMS_VEN
+            - X_CEMS_TARGET
+          values:
+            type: array
+            minItems: 1
+            items:
+              type: string
+    CemsCommandEvent301:
+      description: C3 command in OpenADR 3.0.1 form (served under /openadr3/3.0.1).
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.0.1/openadr3.yaml#/components/schemas/event
+      - type: object
+        required:
+        - programID
+        - eventName
+        - priority
+        - targets
+        - intervalPeriod
+        - intervals
+        properties:
+          targets:
+            type: array
+            minItems: 1
+            maxItems: 1
+            items:
+              allOf:
+              - $ref: '#/components/schemas/CemsTarget301'
+              - properties:
+                  type:
+                    const: X_CEMS_EVSE
+                  values:
+                    maxItems: 1
+          intervalPeriod:
+            type: object
+            required:
+            - start
+            - duration
+          intervals:
+            type: array
+            minItems: 1
+            maxItems: 1
+            items:
+              type: object
+              properties:
+                payloads:
+                  type: array
+                  allOf:
+                  - contains:
+                      type: object
+                      properties:
+                        type:
+                          const: X_CEMS_COMMAND_ID
+                      required:
+                      - type
+                  - contains:
+                      type: object
+                      properties:
+                        type:
+                          const: X_CEMS_TRANSACTION_ID
+                      required:
+                      - type
+                  - contains:
+                      type: object
+                      properties:
+                        type:
+                          const: X_CEMS_SETPOINT_KW
+                      required:
+                      - type
+                  - contains:
+                      type: object
+                      properties:
+                        type:
+                          const: X_CEMS_FALLBACK
+                      required:
+                      - type
+    CemsStationCapEvent301:
+      description: C6 station cap in OpenADR 3.0.1 form.
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.0.1/openadr3.yaml#/components/schemas/event
+      - type: object
+        required:
+        - programID
+        - targets
+        - intervalPeriod
+        - intervals
+        properties:
+          targets:
+            type: array
+            minItems: 1
+            maxItems: 1
+            items:
+              allOf:
+              - $ref: '#/components/schemas/CemsTarget301'
+              - properties:
+                  type:
+                    const: X_CEMS_STATION
+    CemsReport301:
+      description: Any C report in OpenADR 3.0.1 form; programID is required by 3.0.1 and must match the event.
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.0.1/openadr3.yaml#/components/schemas/report
+      - type: object
+        required:
+        - programID
+        - eventID
+        - clientName
+        - resources
+    CemsFlexRequestEvent:
+      description: C2 long-lived per-VEN event that flexibility and idle evidence reports reference.
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/eventRequest
+      - type: object
+        required:
+        - programID
+        - eventName
+        - targets
+        - intervals
+        properties:
+          eventName:
+            const: x-cems-flex-request
+          targets:
+            type: array
+            items:
+              type: string
+              pattern: '^x-cems:ven:'
+          intervals:
+            type: array
+            minItems: 1
+            items:
+              type: object
+              properties:
+                payloads:
+                  type: array
+                  allOf:
+                  - contains:
+                      type: object
+                      properties:
+                        type:
+                          const: X_CEMS_FLEX_REQUEST
+                      required:
+                      - type
+    CemsHeartbeatEvent:
+      description: C5 per-VEN heartbeat event, updated by the BL with PUT only after committing that VEN's flexibility report.
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/eventRequest
+      - type: object
+        required:
+        - programID
+        - eventName
+        - targets
+        - intervals
+        properties:
+          eventName:
+            const: x-cems-heartbeat
+          targets:
+            type: array
+            items:
+              type: string
+              pattern: '^x-cems:ven:'
+          intervals:
+            type: array
+            minItems: 1
+            maxItems: 1
+            items:
+              type: object
+              properties:
+                payloads:
+                  type: array
+                  allOf:
+                  - contains:
+                      type: object
+                      properties:
+                        type:
+                          const: X_CEMS_HEARTBEAT_AT
+                      required:
+                      - type
+                  - contains:
+                      type: object
+                      properties:
+                        type:
+                          const: X_CEMS_HEARTBEAT_SEQ
+                      required:
+                      - type
+    CemsFlexReport:
+      description: 'C2 flexibility report: one resource per EVSE of the VEN, eventID = flex request event.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/reportRequest
+      - type: object
+        properties:
+          resources:
+            type: array
+            minItems: 1
+            items:
+              type: object
+              properties:
+                intervals:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: object
+                    properties:
+                      payloads:
+                        type: array
+                        allOf:
+                        - contains:
+                            type: object
+                            properties:
+                              type:
+                                const: X_CEMS_CHARGE_AVAILABLE_KW
+                            required:
+                            - type
+                        - contains:
+                            type: object
+                            properties:
+                              type:
+                                const: X_CEMS_DISCHARGE_AVAILABLE_KW
+                            required:
+                            - type
+                        - contains:
+                            type: object
+                            properties:
+                              type:
+                                const: X_CEMS_POWER_KW
+                            required:
+                            - type
+                        - contains:
+                            type: object
+                            properties:
+                              type:
+                                const: X_CEMS_CONTROLLABLE
+                            required:
+                            - type
+                        - contains:
+                            type: object
+                            properties:
+                              type:
+                                const: X_CEMS_V2G_CONSENT
+                            required:
+                            - type
+                        - contains:
+                            type: object
+                            properties:
+                              type:
+                                const: X_CEMS_MEASURED_AT
+                            required:
+                            - type
+                        - contains:
+                            type: object
+                            properties:
+                              type:
+                                const: X_CEMS_VALID_UNTIL
+                            required:
+                            - type
+    CemsReceiptReport:
+      description: 'C3 command receipt: eventID = command event, one EVSE resource.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/reportRequest
+      - type: object
+        properties:
+          resources:
+            type: array
+            minItems: 1
+            items:
+              type: object
+              properties:
+                intervals:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: object
+                    properties:
+                      payloads:
+                        type: array
+                        allOf:
+                        - contains:
+                            type: object
+                            properties:
+                              type:
+                                const: X_CEMS_COMMAND_ID
+                            required:
+                            - type
+                        - contains:
+                            type: object
+                            properties:
+                              type:
+                                const: X_CEMS_RECEIPT_SEQ
+                            required:
+                            - type
+                        - contains:
+                            type: object
+                            properties:
+                              type:
+                                const: X_CEMS_RECEIPT_STATE
+                            required:
+                            - type
+    CemsEvidenceReport:
+      description: 'C4 evidence: the station resource and every EVSE below it at one MEASURED_AT. Station resources add X_CEMS_PCC_POWER_KW,
+        X_CEMS_CUSTOMER_LOAD_KW, X_CEMS_PROVENANCE; EVSE resources add X_CEMS_EVSE_POWER_KW.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/reportRequest
+      - type: object
+        properties:
+          resources:
+            type: array
+            minItems: 1
+            items:
+              type: object
+              properties:
+                intervals:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: object
+                    properties:
+                      payloads:
+                        type: array
+                        allOf:
+                        - contains:
+                            type: object
+                            properties:
+                              type:
+                                const: DATA_QUALITY
+                            required:
+                            - type
+                        - contains:
+                            type: object
+                            properties:
+                              type:
+                                const: X_CEMS_MEASURED_AT
+                            required:
+                            - type
+                        - contains:
+                            type: object
+                            properties:
+                              type:
+                                const: X_CEMS_RECEIVED_AT
+                            required:
+                            - type
+    CemsProfile:
+      type: object
+      additionalProperties: false
+      required:
+      - profiles
+      - extensions
+      - baseSpecification
+      - baseVersions
+      - dictionaryVersion
+      properties:
+        profiles:
+          type: array
+          items:
+            type: string
+            pattern: ^openadr31c-v[0-9]+$
+          minItems: 1
+        baseVersions:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            additionalProperties: false
+            required:
+            - version
+            - basePath
+            properties:
+              version:
+                type: string
+                enum:
+                - 3.1.0
+                - 3.0.1
+              basePath:
+                type: string
+              openapi:
+                type: string
+                format: uri
+        program:
+          type: object
+          description: Present when called with ?programID=; the program rules for 3.0.1 peers (3.0.1 has no program attributes).
+          properties:
+            programID:
+              type: string
+            attributes:
+              type: array
+              items:
+                $ref: '#/components/schemas/CemsValuesMap'
+        extensions:
+          type: array
+          items:
+            type: string
+            enum:
+            - C1
+            - C2
+            - C3
+            - C4
+            - C5
+            - C6
+        baseSpecification:
+          type: object
+          additionalProperties: false
+          required:
+          - name
+          - version
+          - openapi
+          properties:
+            name:
+              const: OpenADR
+            version:
+              const: 3.1.0
+            openapi:
+              type: string
+              format: uri
+        dictionaryVersion:
+          type: string
+        notifiers:
+          type: array
+          items:
+            type: string
+            enum:
+            - WEBHOOK
+        defaults:
+          type: object
+          additionalProperties: false
+          properties:
+            maxTtl:
+              type: string
+              pattern: ^P
+            maxCapTtl:
+              type: string
+              pattern: ^P
+            capRamp:
+              type: string
+              pattern: ^P
+            retention:
+              type: string
+              pattern: ^P
+            freshness:
+              type: string
+              pattern: ^P
+            livenessTimeout:
+              type: string
+              pattern: ^P
+            toleranceKw:
+              type: number
+              minimum: 0
+            tolerancePct:
+              type: number
+              minimum: 0
+    CemsProblem:
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/problem
+      - type: object
+        properties:
+          x-cems-code:
+            type: string
+            enum:
+            - X_CEMS_PROFILE_UNSUPPORTED
+            - X_CEMS_UNAUTHORIZED
+            - X_CEMS_INTERNAL

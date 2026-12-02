@@ -1,5 +1,5 @@
 // Copyright (c) 2026 C-EMS. Licensed under the Apache License 2.0.
-//! Generated from `openadr31c-extensions.openapi.yaml` (`components.schemas.Cems_*`).
+//! Generated from `spec/openadr31c-extensions.openapi.yaml` (`components.schemas.Cems_*`).
 //! Do not edit by hand; regenerate when the dictionary changes.
 
 use crate::dictionary::{Extension, PayloadDef, ValueKind};
