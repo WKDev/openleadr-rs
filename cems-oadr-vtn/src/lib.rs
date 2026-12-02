@@ -22,6 +22,8 @@
 
 pub mod notify;
 
+pub use cems_oadr_wire_301::compat::ObjectKind;
+
 use axum::{
     Router,
     body::{Body, Bytes},
@@ -30,9 +32,7 @@ use axum::{
     routing::get,
 };
 use base64::Engine as _;
-use cems_oadr_wire_301::compat::{
-    self, ObjectKind, RequestCtx, ResourceKindHint, ResponseCtx, Role,
-};
+use cems_oadr_wire_301::compat::{self, RequestCtx, ResourceKindHint, ResponseCtx, Role};
 use cems_oadr31c::{
     command::{EventClass, classify},
     dictionary,
@@ -132,6 +132,16 @@ pub struct Gateway {
     cache: Arc<Mutex<Cache>>,
     /// Mirror of the journaled subscription base versions (non-3.1.0 only).
     sub_versions: Arc<Mutex<BTreeMap<String, String>>>,
+    changes: tokio::sync::broadcast::Sender<ObjectChange>,
+}
+
+/// A successful write that went through the gateway (3.1 shape).
+#[derive(Debug, Clone)]
+pub struct ObjectChange {
+    pub kind: ObjectKind,
+    /// `CREATE`, `UPDATE` or `DELETE`.
+    pub op: &'static str,
+    pub object: Value,
 }
 
 fn problem(status: StatusCode, title: &str, detail: impl Into<String>) -> Response {
@@ -374,6 +384,7 @@ impl Gateway {
                 service_token: None,
             })),
             sub_versions: Arc::new(Mutex::new(BTreeMap::new())),
+            changes: tokio::sync::broadcast::channel(4096).0,
         };
         tokio::spawn(notifier.run(http, gw.cfg.http_timeout));
         gw.restore_hidden().await?;
@@ -431,6 +442,13 @@ impl Gateway {
             serde_json::from_slice(&body).unwrap_or(Value::Null)
         };
         Ok((status, v))
+    }
+
+    /// Live feed of writes (VEN registrations, resources, reports, ...).
+    /// Lossy under lag (`RecvError::Lagged`); use it for flexibility and
+    /// evidence, not for anything that must not be missed.
+    pub fn changes(&self) -> tokio::sync::broadcast::Receiver<ObjectChange> {
+        self.changes.subscribe()
     }
 
     pub fn notifier(&self) -> &Notifier {
@@ -1542,6 +1560,13 @@ impl Gateway {
         };
         self.notifier
             .publish(kind, op, out, report_program.as_deref());
+        // Live feed for an in-process business layer (lossy: a lagging
+        // receiver skips; durable items go through the runtime stream).
+        let _ = self.changes.send(ObjectChange {
+            kind,
+            op,
+            object: out.clone(),
+        });
     }
 
     async fn relay_token(&self, headers: &HeaderMap, body: Bytes) -> Response {

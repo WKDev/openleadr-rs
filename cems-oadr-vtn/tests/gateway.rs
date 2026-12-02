@@ -917,3 +917,123 @@ async fn startup_reconciles_intent_left_by_crash() {
     let snap = e.gw.runtime().snapshot().await.unwrap();
     assert_eq!(snap.commands[CID].event_id.as_deref(), Some("event-77"));
 }
+
+/// A 3.0.1 subscription keeps its 3.0.1 notification shape after a restart
+/// (the base version is journaled; the 3.1 store does not keep it).
+#[tokio::test]
+async fn subscription_301_shape_survives_restart() {
+    let journal = MemJournal::default();
+    let (rt, fx) = VtnRuntime::start(
+        journal.clone(),
+        Arc::new(SystemWall),
+        RuntimeConfig::default(),
+    )
+    .unwrap();
+    let e = env_with(Some((rt, fx)), None).await;
+    let pid = e.program().await;
+    e.cb.lock().unwrap().echo = true;
+    let (s, _, v) = e
+        .req(
+            reqwest::Method::POST,
+            "/openadr3/3.0.1/subscriptions",
+            &ven_tok(),
+            Some(
+                json!({"clientName": "ven-a", "programID": pid, "objectOperations": [
+                {"objects": ["EVENT"], "operations": ["POST", "PUT", "DELETE"],
+                 "callbackUrl": e.cb_url, "bearerToken": "cb-token"}]}),
+            ),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let sid = v["id"].as_str().unwrap().to_string();
+
+    // Restart: new runtime from the same journal, same upstream store.
+    let (rt2, fx2) =
+        VtnRuntime::start(journal, Arc::new(SystemWall), RuntimeConfig::default()).unwrap();
+    let e2 = env_with(Some((rt2, fx2)), Some(e.store.clone())).await;
+    let sub = e2
+        .gw
+        .notifier()
+        .subs()
+        .into_iter()
+        .find(|s| s.id == sid)
+        .expect("subscription restored");
+    assert_eq!(sub.shape, cems_oadr_vtn::notify::Shape::V301);
+}
+
+/// A new heartbeat epoch restarts the sequence (producer restart).
+#[tokio::test]
+async fn heartbeat_new_epoch_restarts_seq() {
+    let e = env().await;
+    let pid = e.program().await;
+    let hb = |epoch: &str, seq: i64| {
+        json!({
+            "objectType": "EVENT", "programID": pid, "eventName": "x-cems-heartbeat",
+            "targets": ["x-cems:ven:ven-a"],
+            "intervalPeriod": {"start": "0001-01-01T00:00:00Z", "duration": "P9999Y"},
+            "intervals": [{"id": 0, "payloads": [
+                {"type": "X_CEMS_HEARTBEAT_EPOCH", "values": [epoch]},
+                {"type": "X_CEMS_HEARTBEAT_SEQ", "values": [seq]},
+                {"type": "X_CEMS_HEARTBEAT_AT", "values": [iso(0)]}
+            ]}]
+        })
+    };
+    let (s, _, v) = e
+        .req(
+            reqwest::Method::POST,
+            "/openadr3/3.1.0/events",
+            &bl(),
+            Some(hb("a", 40)),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let path = format!("/openadr3/3.1.0/events/{}", v["id"].as_str().unwrap());
+    let tok = bl();
+    for (epoch, seq, want) in [
+        ("a", 3, StatusCode::CONFLICT),
+        ("b", 1, StatusCode::OK),
+        ("b", 1, StatusCode::CONFLICT),
+        ("b", 2, StatusCode::OK),
+    ] {
+        let (s, _, v) = e
+            .req(reqwest::Method::PUT, &path, &tok, Some(hb(epoch, seq)))
+            .await;
+        assert_eq!(s, want, "{epoch}/{seq}: {v}");
+    }
+}
+
+/// The in-process BL path goes through the same guards and feeds `changes`.
+#[tokio::test]
+async fn service_call_uses_the_command_guard() {
+    let e = env().await;
+    let pid = e.program().await;
+    let mut changes = e.gw.changes();
+    let body = command_31(&pid, CID, 20.0);
+    let (s, v) =
+        e.gw.service_call(http::Method::POST, "/events", Some(&body))
+            .await
+            .unwrap();
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    // Same command again: the existing event, not a second one.
+    let (s, v) =
+        e.gw.service_call(http::Method::POST, "/events", Some(&body))
+            .await
+            .unwrap();
+    assert_eq!(s, StatusCode::CREATED);
+    assert_eq!(v["id"].as_str(), Some(id.as_str()));
+    // Different body under the same command id: conflict.
+    let (s, _) =
+        e.gw.service_call(
+            http::Method::POST,
+            "/events",
+            Some(&command_31(&pid, CID, 25.0)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(s, StatusCode::CONFLICT);
+    let c = changes.recv().await.unwrap();
+    assert_eq!(c.kind, cems_oadr_vtn::ObjectKind::Event);
+    assert_eq!(c.op, "CREATE");
+    assert_eq!(c.object["id"].as_str(), Some(id.as_str()));
+}
