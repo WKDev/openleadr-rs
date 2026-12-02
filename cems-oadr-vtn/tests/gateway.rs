@@ -1032,6 +1032,17 @@ async fn service_call_uses_the_command_guard() {
         .await
         .unwrap();
     assert_eq!(s, StatusCode::CONFLICT);
+    // A query string reaches the upstream list unchanged.
+    let (s, v) =
+        e.gw.service_call(
+            http::Method::GET,
+            &format!("/events?programID={pid}&skip=0"),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v.as_array().map(Vec::len), Some(1));
     let c = changes.recv().await.unwrap();
     assert_eq!(c.kind, cems_oadr_vtn::ObjectKind::Event);
     assert_eq!(c.op, "CREATE");

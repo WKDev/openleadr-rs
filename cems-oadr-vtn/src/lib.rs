@@ -406,8 +406,8 @@ impl Gateway {
     /// BL scopes). For an in-process BL bridge: the request takes exactly the
     /// HTTP path (command guard, idempotency, observers, notifications).
     ///
-    /// `rest` is the path after `/openadr3/3.1.0`, e.g. `/events` or
-    /// `/events/{id}`. Returns the status and the JSON body (`null` if none).
+    /// `rest` is the path (and optional query) after `/openadr3/3.1.0`, e.g.
+    /// `/events`, `/events/{id}` or `/events?programID=p&skip=50`. Returns the status and the JSON body (`null` if none).
     pub async fn service_call(
         &self,
         method: Method,
@@ -431,7 +431,9 @@ impl Gateway {
         let req = req
             .body(Body::from(bytes))
             .map_err(|e| GatewayError::Upstream(e.to_string()))?;
-        let resp = self.handle(Shape::V310, rest, req).await;
+        // `handle` takes the path; the query travels in the request URI.
+        let path = rest.split_once('?').map_or(rest, |(p, _)| p);
+        let resp = self.handle(Shape::V310, path, req).await;
         let status = resp.status();
         let body = axum::body::to_bytes(resp.into_body(), 16 * 1024 * 1024)
             .await
