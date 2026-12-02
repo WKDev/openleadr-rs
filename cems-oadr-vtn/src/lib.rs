@@ -544,12 +544,15 @@ impl Gateway {
             .ok_or_else(|| GatewayError::Upstream("invalid JSON".into()))
     }
 
+    /// Pages with `skip` only: every list's default page is 50, and the 3.1 VTN
+    /// rejects an explicit `limit` on `/vens` (query flattening), which used to
+    /// make the start-up VEN/resource load fail.
     async fn service_list(&self, path: &str) -> Result<Vec<Value>, GatewayError> {
         let mut out = Vec::new();
         let sep = if path.contains('?') { '&' } else { '?' };
         for page in 0..10_000 {
             let v = self
-                .service_get(&format!("{path}{sep}skip={}&limit=50", page * 50))
+                .service_get(&format!("{path}{sep}skip={}", page * 50))
                 .await?;
             let items = v.as_array().cloned().unwrap_or_default();
             let n = items.len();
