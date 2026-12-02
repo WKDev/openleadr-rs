@@ -22,8 +22,10 @@
 //! and the caller may retry with the same `n`. If it cannot tell (database
 //! still down), the journal remembers the record; the next call resolves it
 //! first. A record that turns out committed after the caller saw `Err` means
-//! the in-memory state misses an input, so the journal fails every further call
-//! ("restart required") and the process must restart to replay.
+//! the in-memory state misses an input: with `fail_stop` (default) the process
+//! exits so that a restart replays it; otherwise every further call fails.
+//! Every operation has a client-side timeout, so a silently dead connection
+//! cannot hold the caller.
 
 use crate::journal::{Journal, Record, Recovered, Snapshot};
 use sqlx::{Connection, PgConnection, Row};
@@ -73,8 +75,14 @@ pub struct PgJournalConfig {
     pub url: String,
     /// Journal stream name (one per runtime).
     pub stream: String,
-    /// Connect / statement timeout.
+    /// Connect and append timeout (client side; a dead connection cannot
+    /// hold the caller longer than this).
     pub timeout: Duration,
+    /// Timeout for `recover` and `checkpoint` (whole-state reads and writes).
+    pub bulk_timeout: Duration,
+    /// Exit the process when the journal holds a record the caller saw fail
+    /// (state diverged; only a restart and replay can fix it). Default true.
+    pub fail_stop: bool,
 }
 
 impl PgJournalConfig {
@@ -83,6 +91,8 @@ impl PgJournalConfig {
             url: url.into(),
             stream: stream.into(),
             timeout: Duration::from_secs(5),
+            bulk_timeout: Duration::from_secs(120),
+            fail_stop: true,
         }
     }
 }
@@ -123,11 +133,55 @@ impl PgJournal {
                         }
                     }
                     while let Ok((op, reply)) = rx.recv() {
-                        let r = match op {
-                            Op::Append(rec) => Reply::Unit(w.append(&rec).await),
-                            Op::Recover => Reply::Recovered(Box::new(w.recover().await)),
-                            Op::Checkpoint(s) => Reply::Unit(w.checkpoint(&s).await),
-                        };
+                        let short = w.cfg.timeout;
+                        let bulk = w.cfg.bulk_timeout;
+                        let r =
+                            match op {
+                                Op::Append(rec) => {
+                                    let n = rec.n;
+                                    let body = serde_json::to_string(&*rec).unwrap_or_default();
+                                    match tokio::time::timeout(short, w.append(&rec)).await {
+                                        Ok(r) => Reply::Unit(r),
+                                        Err(_) => {
+                                            // Outcome unknown: resolve before the next call.
+                                            w.conn = None;
+                                            w.unresolved = Some((n, body));
+                                            Reply::Unit(Err(io::Error::new(
+                                                io::ErrorKind::TimedOut,
+                                                "postgres journal append timed out",
+                                            )))
+                                        }
+                                    }
+                                }
+                                Op::Recover => Reply::Recovered(Box::new(
+                                    match tokio::time::timeout(bulk, w.recover()).await {
+                                        Ok(r) => r,
+                                        Err(_) => {
+                                            w.conn = None;
+                                            Err(io::Error::new(
+                                                io::ErrorKind::TimedOut,
+                                                "postgres journal recover timed out",
+                                            ))
+                                        }
+                                    },
+                                )),
+                                Op::Checkpoint(s) => Reply::Unit(
+                                    match tokio::time::timeout(bulk, w.checkpoint(&s)).await {
+                                        Ok(r) => r,
+                                        Err(_) => {
+                                            w.conn = None;
+                                            Err(io::Error::new(
+                                                io::ErrorKind::TimedOut,
+                                                "postgres journal checkpoint timed out",
+                                            ))
+                                        }
+                                    },
+                                ),
+                            };
+                        if let (Some(msg), true) = (&w.poisoned, w.cfg.fail_stop) {
+                            eprintln!("cems journal: {msg}; exiting for replay");
+                            std::process::exit(70);
+                        }
                         let _ = reply.send(r);
                     }
                     if let Some(c) = w.conn.take() {
@@ -198,12 +252,7 @@ impl Worker {
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "postgres journal connect"))?
             .map_err(db_err)?;
-        let ms = self.cfg.timeout.as_millis().max(1);
         sqlx::query("SET synchronous_commit = on")
-            .execute(&mut c)
-            .await
-            .map_err(db_err)?;
-        sqlx::query(&format!("SET statement_timeout = {ms}"))
             .execute(&mut c)
             .await
             .map_err(db_err)?;
@@ -396,7 +445,7 @@ impl Worker {
         let c = self.conn().await?;
         let res: Result<(), sqlx::Error> = async {
             let mut tx = c.begin().await?;
-            sqlx::query(
+            let written = sqlx::query(
                 "INSERT INTO cems_journal_snapshot (stream, n, state) VALUES ($1, $2, $3::json)
                  ON CONFLICT (stream) DO UPDATE SET n = EXCLUDED.n, state = EXCLUDED.state
                  WHERE cems_journal_snapshot.n <= EXCLUDED.n",
@@ -406,6 +455,10 @@ impl Worker {
             .bind(&state)
             .execute(&mut *tx)
             .await?;
+            if written.rows_affected() != 1 {
+                // A newer snapshot is already stored: keep the records.
+                return tx.rollback().await;
+            }
             sqlx::query("DELETE FROM cems_journal WHERE stream = $1 AND n <= $2")
                 .bind(&stream)
                 .bind(n)

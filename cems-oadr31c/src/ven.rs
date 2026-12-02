@@ -424,15 +424,12 @@ impl VenSafety {
         if at > wall + future || wall - at > max_age {
             return; // VEN-20: invalid heartbeat time, liveness not refreshed.
         }
-        // Within one epoch the seq must increase. A new epoch (the producer
-        // restarted and its counter began again) is accepted only with a newer
-        // heartbeat time, so an old epoch cannot be replayed.
+        // The heartbeat time must move forward. Within one epoch the seq must
+        // also increase; a new epoch (the producer restarted and its counter
+        // began again) needs only the newer time, so an old epoch cannot be
+        // replayed and a persisted high seq cannot lock liveness out.
         if let Some((last_epoch, last_seq, last_at)) = &self.last_hb {
-            let fresh = if last_epoch == epoch {
-                seq > *last_seq
-            } else {
-                at > *last_at
-            };
+            let fresh = at > *last_at && (last_epoch != epoch || seq > *last_seq);
             if !fresh {
                 return; // regressing or replayed heartbeat ignored
             }

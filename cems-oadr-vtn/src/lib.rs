@@ -1473,15 +1473,16 @@ impl Gateway {
                         epoch,
                         ..
                     }) = classify(out, &ProgramRules::default(), chrono::Utc::now())
-                {
-                    let _ = self
+                    && let Err(e) = self
                         .runtime
                         .submit(Input::HeartbeatUpdated {
                             event_id: id.clone(),
                             seq,
                             epoch,
                         })
-                        .await;
+                        .await
+                {
+                    tracing::warn!(event = %id, "heartbeat stored but not journaled: {e}");
                 }
             }
             ObjectKind::Report if op != "DELETE" => {
