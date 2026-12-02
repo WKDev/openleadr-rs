@@ -16,6 +16,12 @@ chrono = { workspace = true, features = ["serde"] }
 thiserror.workspace = true
 uuid.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
+sqlx = { workspace = true, optional = true }
+
+[features]
+default = []
+# PostgreSQL write-ahead journal (`journal_pg::PgJournal`).
+postgres = ["dep:sqlx"]
 
 [dev-dependencies]
 proptest = "1.6"

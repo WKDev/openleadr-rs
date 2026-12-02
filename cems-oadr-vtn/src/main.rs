@@ -6,6 +6,8 @@
 //! - `CEMS_UPSTREAM` 3.1 VTN base URL (required)
 //! - `CEMS_PUBLIC_URL` public base URL of this gateway (required)
 //! - `CEMS_JOURNAL_DIR` journal directory (default `./cems-journal`)
+//! - `CEMS_JOURNAL_URL` `postgres://...` journal instead of the directory
+//!   (feature `postgres`); `CEMS_JOURNAL_STREAM` stream name (default `vtn`)
 //! - `CEMS_IDP_TOKEN_URL` IdP token endpoint (3.0.1 `/auth/token` relay, service auth)
 //! - `CEMS_SERVICE_CLIENT_ID`, `CEMS_SERVICE_CLIENT_SECRET` gateway's own client
 //! - `CEMS_BASE_VERSIONS` e.g. `3.1.0,3.0.1` (default both)
@@ -48,10 +50,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .filter_map(|s| BaseVersion::parse(s.trim()))
             .collect();
     }
-    let journal =
-        FileJournal::open(var("CEMS_JOURNAL_DIR").unwrap_or_else(|| "./cems-journal".into()))?;
-    let (runtime, effects) =
-        VtnRuntime::start(journal, Arc::new(SystemWall), RuntimeConfig::default())?;
+    let (runtime, effects) = if let Some(url) = var("CEMS_JOURNAL_URL") {
+        #[cfg(feature = "postgres")]
+        {
+            use cems_oadr31c::journal_pg::{PgJournal, PgJournalConfig};
+            let stream = var("CEMS_JOURNAL_STREAM").unwrap_or_else(|| "vtn".into());
+            let journal = PgJournal::open(PgJournalConfig::new(url, stream))?;
+            VtnRuntime::start(journal, Arc::new(SystemWall), RuntimeConfig::default())?
+        }
+        #[cfg(not(feature = "postgres"))]
+        {
+            let _ = url;
+            return Err("CEMS_JOURNAL_URL needs the postgres feature".into());
+        }
+    } else {
+        let journal =
+            FileJournal::open(var("CEMS_JOURNAL_DIR").unwrap_or_else(|| "./cems-journal".into()))?;
+        VtnRuntime::start(journal, Arc::new(SystemWall), RuntimeConfig::default())?
+    };
     let gw = Gateway::start(cfg, runtime, effects).await?;
     let listen = var("CEMS_LISTEN").unwrap_or_else(|| "0.0.0.0:8080".into());
     let listener = tokio::net::TcpListener::bind(&listen).await?;

@@ -137,7 +137,7 @@ type Reply<T> = oneshot::Sender<Result<T, RuntimeError>>;
 enum Request {
     Reserve(Box<CommandEnvelope>, Reply<IssueDecision>),
     Input(Input, Reply<Applied>),
-    CheckHeartbeat(String, i64, Reply<()>),
+    CheckHeartbeat(String, String, i64, Reply<()>),
     IsCommandEvent(String, Reply<bool>),
     ReadStream(u64, Reply<Vec<(u64, StreamItem)>>),
     PendingIntents(Reply<Vec<CommandEnvelope>>),
@@ -240,8 +240,13 @@ impl VtnRuntime {
         self.submit(Input::Receipts { event_id, receipts }).await
     }
 
-    pub async fn check_heartbeat(&self, event_id: String, seq: i64) -> Result<(), RuntimeError> {
-        self.call(|r| Request::CheckHeartbeat(event_id, seq, r))
+    pub async fn check_heartbeat(
+        &self,
+        event_id: String,
+        epoch: String,
+        seq: i64,
+    ) -> Result<(), RuntimeError> {
+        self.call(|r| Request::CheckHeartbeat(event_id, epoch, seq, r))
             .await
     }
 
@@ -361,19 +366,23 @@ impl<J: Journal> Actor<J> {
             }
             Request::Input(input, reply) => {
                 let res = match &input {
-                    Input::HeartbeatUpdated { event_id, seq } => self
+                    Input::HeartbeatUpdated {
+                        event_id,
+                        seq,
+                        epoch,
+                    } => self
                         .engine
-                        .check_heartbeat(event_id, *seq)
+                        .check_heartbeat(event_id, epoch, *seq)
                         .map_err(RuntimeError::from)
                         .and_then(|_| self.commit(input)),
                     _ => self.commit(input),
                 };
                 let _ = reply.send(res);
             }
-            Request::CheckHeartbeat(event_id, seq, reply) => {
+            Request::CheckHeartbeat(event_id, epoch, seq, reply) => {
                 let _ = reply.send(
                     self.engine
-                        .check_heartbeat(&event_id, seq)
+                        .check_heartbeat(&event_id, &epoch, seq)
                         .map_err(Into::into),
                 );
             }

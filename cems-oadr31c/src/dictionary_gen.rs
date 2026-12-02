@@ -204,6 +204,13 @@ pub static PAYLOADS: &[PayloadDef] = &[
         multi: false,
     },
     PayloadDef {
+        name: "X_CEMS_HEARTBEAT_EPOCH",
+        extension: Extension::C5,
+        usage: "event",
+        kind: ValueKind::Text { max_len: 64 },
+        multi: false,
+    },
+    PayloadDef {
         name: "X_CEMS_HEARTBEAT_SEQ",
         extension: Extension::C5,
         usage: "event",

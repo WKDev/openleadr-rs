@@ -92,6 +92,17 @@ pub enum Input {
     HeartbeatUpdated {
         event_id: String,
         seq: i64,
+        /// Producer epoch; `seq` increases within one epoch. Absent in
+        /// journals written before epochs existed (= empty epoch).
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        epoch: String,
+    },
+    /// Base version a subscription was written in, so that notifications keep
+    /// its native shape after a restart (the 3.1 store does not keep it).
+    /// `None` = 3.1.0 / deleted.
+    SubscriptionVersion {
+        subscription_id: String,
+        base_version: Option<String>,
     },
 }
 
@@ -195,6 +206,12 @@ pub struct EngineState {
     pub commands: BTreeMap<String, CommandRecord>,
     pub by_event: BTreeMap<String, String>,
     pub heartbeats: BTreeMap<String, i64>,
+    /// Heartbeat event id -> epoch of the seq in `heartbeats` (absent = "").
+    #[serde(default)]
+    pub heartbeat_epochs: BTreeMap<String, String>,
+    /// Subscription id -> base version it was written in, when not 3.1.0.
+    #[serde(default)]
+    pub subscription_versions: BTreeMap<String, String>,
     pub vens: BTreeMap<String, VenLive>,
     pub stream: VecDeque<(u64, StreamItem)>,
     pub next_cursor: u64,
@@ -285,9 +302,23 @@ impl VtnEngine {
         Ok(IssueDecision::New)
     }
 
-    pub fn check_heartbeat(&self, event_id: &str, seq: i64) -> Result<(), EngineError> {
+    /// `seq` must increase within one epoch; a new epoch restarts it.
+    pub fn check_heartbeat(
+        &self,
+        event_id: &str,
+        epoch: &str,
+        seq: i64,
+    ) -> Result<(), EngineError> {
+        let same_epoch = self
+            .state
+            .heartbeat_epochs
+            .get(event_id)
+            .map_or("", String::as_str)
+            == epoch;
         match self.state.heartbeats.get(event_id) {
-            Some(&last) if seq <= last => Err(EngineError::HeartbeatRegress { last, got: seq }),
+            Some(&last) if same_epoch && seq <= last => {
+                Err(EngineError::HeartbeatRegress { last, got: seq })
+            }
             _ => Ok(()),
         }
     }
@@ -576,6 +607,7 @@ impl VtnEngine {
             }
             Input::EventDeleted { event_id } => {
                 self.state.heartbeats.remove(event_id);
+                self.state.heartbeat_epochs.remove(event_id);
                 if let Some(cmd) = self.state.by_event.get(event_id).cloned()
                     && self.step_command(&cmd, &WireInput::Deleted, wall, tick)
                 {
@@ -650,13 +682,47 @@ impl VtnEngine {
                     );
                 }
             }
-            Input::HeartbeatUpdated { event_id, seq } => {
-                let e = self
+            Input::SubscriptionVersion {
+                subscription_id,
+                base_version,
+            } => match base_version {
+                Some(v) => {
+                    self.state
+                        .subscription_versions
+                        .insert(subscription_id.clone(), v.clone());
+                }
+                None => {
+                    self.state.subscription_versions.remove(subscription_id);
+                }
+            },
+            Input::HeartbeatUpdated {
+                event_id,
+                seq,
+                epoch,
+            } => {
+                let prev = self
                     .state
-                    .heartbeats
-                    .entry(event_id.clone())
-                    .or_insert(*seq);
-                *e = (*e).max(*seq);
+                    .heartbeat_epochs
+                    .get(event_id)
+                    .map_or("", String::as_str);
+                if prev != epoch {
+                    // New producer epoch: the sequence starts again.
+                    self.state.heartbeats.insert(event_id.clone(), *seq);
+                    if epoch.is_empty() {
+                        self.state.heartbeat_epochs.remove(event_id);
+                    } else {
+                        self.state
+                            .heartbeat_epochs
+                            .insert(event_id.clone(), epoch.clone());
+                    }
+                } else {
+                    let e = self
+                        .state
+                        .heartbeats
+                        .entry(event_id.clone())
+                        .or_insert(*seq);
+                    *e = (*e).max(*seq);
+                }
             }
         }
         out
@@ -884,12 +950,31 @@ pub(crate) mod tests {
             &Input::HeartbeatUpdated {
                 event_id: "hb".into(),
                 seq: 5,
+                epoch: String::new(),
             },
             wall0(),
             None,
         );
-        assert!(e.check_heartbeat("hb", 5).is_err());
-        assert!(e.check_heartbeat("hb", 6).is_ok());
+        assert!(e.check_heartbeat("hb", "", 5).is_err());
+        assert!(e.check_heartbeat("hb", "", 6).is_ok());
+        // A new producer epoch restarts the sequence.
+        assert!(e.check_heartbeat("hb", "e2", 1).is_ok());
+        e.apply(
+            &Input::HeartbeatUpdated {
+                event_id: "hb".into(),
+                seq: 1,
+                epoch: "e2".into(),
+            },
+            wall0(),
+            None,
+        );
+        assert!(e.check_heartbeat("hb", "e2", 1).is_err());
+        assert!(e.check_heartbeat("hb", "e2", 2).is_ok());
+        // Old journals (no epoch field) still deserialize.
+        let old: Input =
+            serde_json::from_str(r#"{"kind":"heartbeat_updated","event_id":"hb","seq":3}"#)
+                .unwrap();
+        assert!(matches!(old, Input::HeartbeatUpdated { ref epoch, .. } if epoch.is_empty()));
     }
 
     #[test]

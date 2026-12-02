@@ -96,6 +96,8 @@ pub enum VenInput {
     Heartbeat {
         seq: i64,
         at: DateTime<Utc>,
+        /// `X_CEMS_HEARTBEAT_EPOCH` ("" when absent).
+        epoch: String,
     },
     /// Event created (3.1 CREATE / 3.0.1 POST, or first seen by polling). 3.1 shape.
     Event {
@@ -210,7 +212,8 @@ pub struct VenSafety {
     by_evse: BTreeMap<String, String>,
     stop_pending: BTreeMap<String, StopPending>,
     link: LinkState,
-    last_hb_seq: Option<i64>,
+    /// Last accepted heartbeat: (epoch, seq, at).
+    last_hb: Option<(String, i64, DateTime<Utc>)>,
     timers: BTreeSet<(Tick, Timer, String)>,
 }
 
@@ -238,7 +241,7 @@ impl VenSafety {
             by_evse: BTreeMap::new(),
             stop_pending: BTreeMap::new(),
             link: LinkState::NeverSeen,
-            last_hb_seq: None,
+            last_hb: None,
             timers: BTreeSet::new(),
         }
     }
@@ -375,7 +378,9 @@ impl VenSafety {
     pub fn handle(&mut self, input: VenInput, wall: DateTime<Utc>, tick: Tick) -> Vec<VenAction> {
         let mut out = Vec::new();
         match input {
-            VenInput::Heartbeat { seq, at } => self.on_heartbeat(seq, at, wall, tick),
+            VenInput::Heartbeat { seq, at, epoch } => {
+                self.on_heartbeat(&epoch, seq, at, wall, tick)
+            }
             VenInput::Event { event_id, body } => {
                 self.on_event(&mut out, event_id, &body, wall, tick)
             }
@@ -405,17 +410,34 @@ impl VenSafety {
         out
     }
 
-    fn on_heartbeat(&mut self, seq: i64, at: DateTime<Utc>, wall: DateTime<Utc>, tick: Tick) {
+    fn on_heartbeat(
+        &mut self,
+        epoch: &str,
+        seq: i64,
+        at: DateTime<Utc>,
+        wall: DateTime<Utc>,
+        tick: Tick,
+    ) {
         let future =
             chrono::Duration::from_std(self.cfg.heartbeat_future_tolerance).unwrap_or_default();
         let max_age = chrono::Duration::from_std(self.cfg.heartbeat_max_age).unwrap_or_default();
         if at > wall + future || wall - at > max_age {
             return; // VEN-20: invalid heartbeat time, liveness not refreshed.
         }
-        if self.last_hb_seq.is_some_and(|s| seq <= s) {
-            return; // regressing seq ignored
+        // Within one epoch the seq must increase. A new epoch (the producer
+        // restarted and its counter began again) is accepted only with a newer
+        // heartbeat time, so an old epoch cannot be replayed.
+        if let Some((last_epoch, last_seq, last_at)) = &self.last_hb {
+            let fresh = if last_epoch == epoch {
+                seq > *last_seq
+            } else {
+                at > *last_at
+            };
+            if !fresh {
+                return; // regressing or replayed heartbeat ignored
+            }
         }
-        self.last_hb_seq = Some(seq);
+        self.last_hb = Some((epoch.to_string(), seq, at));
         self.link = LinkState::Up;
         self.set_timer(tick + self.cfg.liveness_timeout, Timer::Liveness, "");
     }
@@ -433,8 +455,9 @@ impl VenSafety {
             Ok(EventClass::Heartbeat {
                 seq: Some(seq),
                 at: Some(at),
+                epoch,
             }) => {
-                self.on_heartbeat(seq, at, wall, tick);
+                self.on_heartbeat(&epoch, seq, at, wall, tick);
                 return;
             }
             // §13.1-5: never execute control without the C3 envelope.

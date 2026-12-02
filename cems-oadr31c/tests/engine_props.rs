@@ -224,7 +224,7 @@ proptest! {
             let link_up = v.link() == cems_oadr31c::ven::LinkState::Up;
             let actions = match op {
                 VOp::Advance(ms) => { tick += Duration::from_millis(ms); let w = base + chrono::Duration::from_std(tick).unwrap(); v.on_timers(w, tick) }
-                VOp::Heartbeat => { hb += 1; v.handle(VenInput::Heartbeat { seq: hb, at: wall }, wall, tick) }
+                VOp::Heartbeat => { hb += 1; v.handle(VenInput::Heartbeat { seq: hb, at: wall, epoch: String::new() }, wall, tick) }
                 VOp::Ack(ok) => v.handle(VenInput::OcppAck { resource: "e".into(), accepted: ok }, wall, tick),
                 VOp::Delete(i) => v.handle(VenInput::EventDeleted { event_id: format!("e{i}") }, wall, tick),
                 VOp::Setpoint(i, kw) => {

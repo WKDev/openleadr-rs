@@ -99,7 +99,15 @@ fn ven_with(cfg: VenConfig) -> VenSafety {
         ],
     );
     let (w, t) = at(0.0);
-    v.handle(VenInput::Heartbeat { seq: 1, at: w }, w, t);
+    v.handle(
+        VenInput::Heartbeat {
+            seq: 1,
+            at: w,
+            epoch: String::new(),
+        },
+        w,
+        t,
+    );
     v.handle(
         VenInput::Live {
             evse: "v1".into(),
@@ -454,7 +462,15 @@ fn ven19_v301_05_heartbeat_loss_stops_everything() {
     assert_eq!(v.flex_offer("v1"), Some((0.0, 0.0)));
     // Recovery with a fresh heartbeat.
     let (w, t) = at(40.0);
-    v.handle(VenInput::Heartbeat { seq: 2, at: w }, w, t);
+    v.handle(
+        VenInput::Heartbeat {
+            seq: 2,
+            at: w,
+            epoch: String::new(),
+        },
+        w,
+        t,
+    );
     assert_eq!(v.link(), LinkState::Up);
 }
 
@@ -466,6 +482,7 @@ fn ven20_future_heartbeat_ignored() {
         VenInput::Heartbeat {
             seq: 1,
             at: w + chrono::Duration::seconds(6),
+            epoch: String::new(),
         },
         w,
         t,
@@ -475,6 +492,7 @@ fn ven20_future_heartbeat_ignored() {
         VenInput::Heartbeat {
             seq: 1,
             at: w - chrono::Duration::seconds(31),
+            epoch: String::new(),
         },
         w,
         t,
@@ -484,11 +502,43 @@ fn ven20_future_heartbeat_ignored() {
         VenInput::Heartbeat {
             seq: 1,
             at: w + chrono::Duration::seconds(5),
+            epoch: String::new(),
         },
         w,
         t,
     );
     assert_eq!(v.link(), LinkState::Up);
+}
+
+/// A producer restart begins a new heartbeat epoch with a low seq. The VEN
+/// accepts it when the heartbeat time is newer, and keeps rejecting a replay
+/// of the old epoch.
+#[test]
+fn ven21_heartbeat_epoch_restart() {
+    let mut v = VenSafety::new(VenConfig::default(), vec![]);
+    let hb = |epoch: &str, seq: i64, at| VenInput::Heartbeat {
+        seq,
+        at,
+        epoch: epoch.to_string(),
+    };
+    let (w, t) = at(0.0);
+    v.handle(hb("a", 500, w), w, t);
+    assert_eq!(v.link(), LinkState::Up);
+    // Same epoch, lower seq: ignored, liveness not refreshed.
+    let (w2, t2) = at(20.0);
+    v.handle(hb("a", 3, w2), w2, t2);
+    let (w3, t3) = at(31.0);
+    v.on_timers(w3, t3);
+    assert_eq!(v.link(), LinkState::Lost);
+    // New epoch restarting at 1 with a newer time: accepted.
+    v.handle(hb("b", 1, w3), w3, t3);
+    assert_eq!(v.link(), LinkState::Up);
+    // Old epoch replayed with an older time: ignored.
+    let (w4, t4) = at(50.0);
+    v.handle(hb("a", 501, w3 - chrono::Duration::seconds(1)), w4, t4);
+    let (w5, t5) = at(62.0);
+    v.on_timers(w5, t5);
+    assert_eq!(v.link(), LinkState::Lost);
 }
 
 #[test]

@@ -130,6 +130,8 @@ pub struct Gateway {
     runtime: VtnRuntime,
     notifier: Notifier,
     cache: Arc<Mutex<Cache>>,
+    /// Mirror of the journaled subscription base versions (non-3.1.0 only).
+    sub_versions: Arc<Mutex<BTreeMap<String, String>>>,
 }
 
 fn problem(status: StatusCode, title: &str, detail: impl Into<String>) -> Response {
@@ -371,6 +373,7 @@ impl Gateway {
                 hidden_events: BTreeSet::new(),
                 service_token: None,
             })),
+            sub_versions: Arc::new(Mutex::new(BTreeMap::new())),
         };
         tokio::spawn(notifier.run(http, gw.cfg.http_timeout));
         gw.restore_hidden().await?;
@@ -385,6 +388,49 @@ impl Gateway {
 
     pub fn runtime(&self) -> &VtnRuntime {
         &self.runtime
+    }
+
+    /// Runs one 3.1.0 request through the gateway as the business layer, with
+    /// the gateway's own service token (needs [`GatewayConfig::service`] with
+    /// BL scopes). For an in-process BL bridge: the request takes exactly the
+    /// HTTP path (command guard, idempotency, observers, notifications).
+    ///
+    /// `rest` is the path after `/openadr3/3.1.0`, e.g. `/events` or
+    /// `/events/{id}`. Returns the status and the JSON body (`null` if none).
+    pub async fn service_call(
+        &self,
+        method: Method,
+        rest: &str,
+        body: Option<&Value>,
+    ) -> Result<(StatusCode, Value), GatewayError> {
+        let token = self
+            .service_token()
+            .await
+            .ok_or_else(|| GatewayError::Upstream("no service credentials".into()))?;
+        let bytes = body
+            .map(|b| serde_json::to_vec(b).unwrap_or_default())
+            .unwrap_or_default();
+        let mut req = http::Request::builder()
+            .method(method)
+            .uri(format!("{PREFIX_31}{rest}"))
+            .header(header::AUTHORIZATION, format!("Bearer {token}"));
+        if body.is_some() {
+            req = req.header(header::CONTENT_TYPE, "application/json");
+        }
+        let req = req
+            .body(Body::from(bytes))
+            .map_err(|e| GatewayError::Upstream(e.to_string()))?;
+        let resp = self.handle(Shape::V310, rest, req).await;
+        let status = resp.status();
+        let body = axum::body::to_bytes(resp.into_body(), 16 * 1024 * 1024)
+            .await
+            .map_err(|e| GatewayError::Upstream(e.to_string()))?;
+        let v = if body.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&body).unwrap_or(Value::Null)
+        };
+        Ok((status, v))
     }
 
     pub fn notifier(&self) -> &Notifier {
@@ -501,10 +547,18 @@ impl Gateway {
         if self.cfg.service.is_none() {
             return Ok(());
         }
+        // The 3.1 store does not keep the base version; the journal does.
+        let versions = self.sub_versions.lock().unwrap().clone();
         for s in self.service_list("/subscriptions").await? {
-            // Shape is not stored upstream; 3.0.1 subscriptions are re-created
-            // by their VENs on reconnect. Default to 3.1.
-            if let Some(sub) = Sub::from_31(&s, Shape::V310) {
+            let shape = match s
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(|id| versions.get(id))
+            {
+                Some(v) if v == "3.0.1" => Shape::V301,
+                _ => Shape::V310,
+            };
+            if let Some(sub) = Sub::from_31(&s, shape) {
                 self.notifier.upsert_sub(sub);
             }
         }
@@ -522,6 +576,7 @@ impl Gateway {
     /// Commands deleted by the BL but still in retention stay hidden after restart.
     async fn restore_hidden(&self) -> Result<(), GatewayError> {
         let state = self.runtime.snapshot().await?;
+        *self.sub_versions.lock().unwrap() = state.subscription_versions.clone();
         let mut c = self.cache.lock().unwrap();
         for rec in state.commands.values() {
             if let (
@@ -989,8 +1044,14 @@ impl Gateway {
                         Err(e) => return runtime_problem(e),
                     };
                     match classify(b, &ProgramRules::default(), chrono::Utc::now()) {
-                        Ok(EventClass::Heartbeat { seq: Some(seq), .. }) => {
-                            if let Err(e) = self.runtime.check_heartbeat(id.clone(), seq).await {
+                        Ok(EventClass::Heartbeat {
+                            seq: Some(seq),
+                            epoch,
+                            ..
+                        }) => {
+                            if let Err(e) =
+                                self.runtime.check_heartbeat(id.clone(), epoch, seq).await
+                            {
                                 return runtime_problem(e);
                             }
                         }
@@ -1388,15 +1449,19 @@ impl Gateway {
                     if let Err(e) = self.runtime.commit_issue(cid, id.clone()).await {
                         tracing::error!(event = %id, "command issued but not recorded: {e}");
                     }
-                } else if op == "UPDATE"
-                    && let Ok(EventClass::Heartbeat { seq: Some(seq), .. }) =
-                        classify(out, &ProgramRules::default(), chrono::Utc::now())
+                } else if (op == "UPDATE" || op == "CREATE")
+                    && let Ok(EventClass::Heartbeat {
+                        seq: Some(seq),
+                        epoch,
+                        ..
+                    }) = classify(out, &ProgramRules::default(), chrono::Utc::now())
                 {
                     let _ = self
                         .runtime
                         .submit(Input::HeartbeatUpdated {
                             event_id: id.clone(),
                             seq,
+                            epoch,
                         })
                         .await;
                 }
@@ -1425,6 +1490,36 @@ impl Gateway {
                 }
             }
             ObjectKind::Subscription => {
+                let version = (op != "DELETE" && shape == Shape::V301).then(|| "3.0.1".to_string());
+                let known_301 = self
+                    .sub_versions
+                    .lock()
+                    .unwrap()
+                    .get(&id)
+                    .is_some_and(|v| v == "3.0.1");
+                // Journal the native base version before the notifier uses it,
+                // so a restart restores 3.0.1 subscriptions in 3.0.1 shape.
+                if version.is_some() != known_301 && !id.is_empty() {
+                    match self
+                        .runtime
+                        .submit(Input::SubscriptionVersion {
+                            subscription_id: id.clone(),
+                            base_version: version.clone(),
+                        })
+                        .await
+                    {
+                        Ok(_) => {
+                            let mut m = self.sub_versions.lock().unwrap();
+                            match &version {
+                                Some(v) => m.insert(id.clone(), v.clone()),
+                                None => m.remove(&id),
+                            };
+                        }
+                        Err(e) => {
+                            tracing::warn!(subscription = %id, "subscription version not journaled: {e}")
+                        }
+                    }
+                }
                 if op == "DELETE" {
                     self.notifier.remove_sub(&id);
                 } else if let Some(sub) = Sub::from_31(out, shape) {

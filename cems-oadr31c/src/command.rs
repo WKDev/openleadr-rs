@@ -122,6 +122,9 @@ pub enum EventClass {
     Heartbeat {
         seq: Option<i64>,
         at: Option<DateTime<Utc>>,
+        /// Producer epoch (`X_CEMS_HEARTBEAT_EPOCH`); absent = empty epoch.
+        /// `seq` increases within one epoch only.
+        epoch: String,
     },
     FlexRequest,
     /// Carries a base setpoint/cap payload but no C3 envelope. A profile VEN
@@ -230,7 +233,11 @@ pub fn classify(
             .and_then(|v| v.first()?.as_str())
             .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
             .map(|t| t.with_timezone(&Utc));
-        return Ok(EventClass::Heartbeat { seq, at });
+        let epoch = any_payload(event, "X_CEMS_HEARTBEAT_EPOCH")
+            .and_then(|v| v.first()?.as_str())
+            .unwrap_or_default()
+            .to_string();
+        return Ok(EventClass::Heartbeat { seq, at, epoch });
     }
     if event_name == FLEX_REQUEST_EVENT_NAME || any_payload(event, "X_CEMS_FLEX_REQUEST").is_some()
     {
@@ -602,9 +609,19 @@ pub(crate) mod tests {
             classify(&hb, &r, now()).unwrap(),
             EventClass::Heartbeat {
                 seq: Some(7),
-                at: Some(_)
+                at: Some(_),
+                ..
             }
         ));
+        let mut with_epoch = hb.clone();
+        with_epoch["intervals"][0]["payloads"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type": "X_CEMS_HEARTBEAT_EPOCH", "values": ["e2"]}));
+        match classify(&with_epoch, &r, now()).unwrap() {
+            EventClass::Heartbeat { epoch, .. } => assert_eq!(epoch, "e2"),
+            other => panic!("{other:?}"),
+        }
         let bare = json!({"programID": "p", "intervals": [{"id": 0, "payloads": [{"type": "DISPATCH_SETPOINT", "values": [5.0]}]}]});
         assert_eq!(classify(&bare, &r, now()).unwrap(), EventClass::BareControl);
         let price = json!({"programID": "p", "intervals": [{"id": 0, "payloads": [{"type": "PRICE", "values": [0.2]}]}]});

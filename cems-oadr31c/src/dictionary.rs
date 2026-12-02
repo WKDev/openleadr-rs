@@ -261,12 +261,12 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn dictionary_has_67_unique_entries() {
-        assert_eq!(PAYLOADS.len(), 67);
+    fn dictionary_has_68_unique_entries() {
+        assert_eq!(PAYLOADS.len(), 68);
         let mut names: Vec<_> = PAYLOADS.iter().map(|p| p.name).collect();
         names.sort();
         names.dedup();
-        assert_eq!(names.len(), 67);
+        assert_eq!(names.len(), 68);
         assert!(names.iter().all(|n| n.starts_with(TYPE_PREFIX)));
     }
 

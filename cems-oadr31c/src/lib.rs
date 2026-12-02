@@ -17,6 +17,8 @@ mod dictionary_gen;
 pub mod duration;
 pub mod engine;
 pub mod journal;
+#[cfg(feature = "postgres")]
+pub mod journal_pg;
 pub mod profile;
 pub mod receipt;
 pub mod runtime;

@@ -668,9 +668,29 @@ components:
             type: string
             format: date-time
           maxItems: 1
+    Cems_HEARTBEAT_EPOCH:
+      title: X_CEMS_HEARTBEAT_EPOCH
+      description: '[C5, event] Heartbeat producer epoch. X_CEMS_HEARTBEAT_SEQ increases within one epoch; a new epoch (producer restart) restarts the sequence and is accepted when X_CEMS_HEARTBEAT_AT is newer than the last accepted heartbeat. Absent = empty epoch.'
+      allOf:
+      - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
+      type: object
+      required:
+      - type
+      - values
+      properties:
+        type:
+          const: X_CEMS_HEARTBEAT_EPOCH
+        values:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+          maxItems: 1
     Cems_HEARTBEAT_SEQ:
       title: X_CEMS_HEARTBEAT_SEQ
-      description: '[C5, event] Monotonic heartbeat counter.'
+      description: '[C5, event] Heartbeat counter, strictly increasing within one X_CEMS_HEARTBEAT_EPOCH.'
       allOf:
       - $ref: https://raw.githubusercontent.com/grid-coordination/openadr3-specification/main/3.1.0/openadr3.yaml#/components/schemas/valuesMap
       type: object
@@ -1541,6 +1561,7 @@ components:
       - $ref: '#/components/schemas/Cems_SUPERSEDES'
       - $ref: '#/components/schemas/Cems_FLEX_REQUEST'
       - $ref: '#/components/schemas/Cems_HEARTBEAT_AT'
+      - $ref: '#/components/schemas/Cems_HEARTBEAT_EPOCH'
       - $ref: '#/components/schemas/Cems_HEARTBEAT_SEQ'
       - $ref: '#/components/schemas/Cems_IMPORT_CAP_KW'
       - $ref: '#/components/schemas/Cems_EXPORT_CAP_KW'

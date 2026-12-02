@@ -10,6 +10,8 @@ publish = false
 default = []
 # HTTPS for upstream, IdP and webhook callbacks (needs a TLS toolchain).
 tls = ["reqwest/rustls"]
+# PostgreSQL journal (`CEMS_JOURNAL_URL`).
+postgres = ["cems-oadr31c/postgres"]
 
 [dependencies]
 cems-oadr31c = { path = "../cems-oadr31c" }
