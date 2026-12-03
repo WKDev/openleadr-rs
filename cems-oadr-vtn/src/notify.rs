@@ -96,12 +96,21 @@ pub struct Visibility {
 
 impl Visibility {
     pub fn observe(&mut self, object: &Value) {
-        let (Some(id), Some(client)) = (
-            object.get("id").and_then(Value::as_str),
-            object.get("clientID").and_then(Value::as_str),
-        ) else {
+        let Some(id) = object.get("id").and_then(Value::as_str) else {
             return;
         };
+        // A resource belongs to its VEN's client; a VEN carries its own clientID.
+        let client = match object.get("venID").and_then(Value::as_str) {
+            Some(v) => match self.owners.get(v) {
+                Some((c, _)) => c.clone(),
+                None => return,
+            },
+            None => match object.get("clientID").and_then(Value::as_str) {
+                Some(c) => c.to_string(),
+                None => return,
+            },
+        };
+        let client = client.as_str();
         let targets: Vec<String> = object
             .get("targets")
             .and_then(Value::as_array)
@@ -127,6 +136,13 @@ impl Visibility {
             .flat_map(|(_, t)| t.iter().cloned())
             .collect();
         self.targets.insert(client.into(), set);
+    }
+
+    /// Whether `client`'s VEN or one of its resources carries `target`.
+    pub fn owns(&self, client: &str, target: &str) -> bool {
+        self.targets
+            .get(client)
+            .is_some_and(|set| set.contains(target))
     }
 
     pub fn known(&self, client: &str) -> bool {

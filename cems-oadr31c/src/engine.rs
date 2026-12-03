@@ -590,7 +590,19 @@ impl VtnEngine {
                 let Some(cmd) = self.state.by_event.get(event_id).cloned() else {
                     return out;
                 };
-                for r in receipts.iter().filter(|r| r.command_id == cmd) {
+                // A receipt counts only for the command's own EVSE or station.
+                let target = self
+                    .state
+                    .commands
+                    .get(&cmd)
+                    .map(|c| match &c.envelope.kind {
+                        CommandKind::Setpoint(s) => s.evse.clone(),
+                        CommandKind::StationCap(c) => c.station.clone(),
+                    });
+                for r in receipts
+                    .iter()
+                    .filter(|r| r.command_id == cmd && Some(&r.resource_name) == target.as_ref())
+                {
                     let wi = WireInput::Receipt {
                         seq: r.seq,
                         state: r.state,

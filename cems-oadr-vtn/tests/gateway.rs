@@ -601,6 +601,8 @@ async fn heartbeat_seq_must_increase() {
 async fn v301_03_report_programid_and_receipts_reach_engine() {
     let e = env().await;
     let pid = e.program().await;
+    let vid = own_evse(&e, "ven-client", "evse-1").await;
+    assert!(!vid.is_empty());
     let (_, _, ev) = e
         .req(
             reqwest::Method::POST,
@@ -1103,4 +1105,66 @@ async fn hidden_command_events_do_not_shorten_list_pages() {
     }
     seen.sort();
     assert_eq!(seen, ["plain-a", "plain-b"]);
+}
+
+/// A VEN for the client owning the EVSE resource with its command target.
+async fn own_evse(e: &Env, client: &str, evse: &str) -> String {
+    let (s, _, ven) = e
+        .req(reqwest::Method::POST, "/openadr3/3.1.0/vens", &bl(), Some(json!({
+            "objectType": "BL_VEN_REQUEST", "clientID": client, "venName": format!("ven-{client}"), "targets": []
+        })))
+        .await;
+    assert_eq!(s, StatusCode::CREATED);
+    let vid = ven["id"].as_str().unwrap().to_string();
+    let (s, _, _) = e
+        .req(
+            reqwest::Method::POST,
+            "/openadr3/3.1.0/resources",
+            &bl(),
+            Some(json!({
+                "objectType": "BL_RESOURCE_REQUEST", "venID": vid, "resourceName": evse,
+                "targets": [format!("x-cems:evse:{evse}")]
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED);
+    vid
+}
+
+#[tokio::test]
+async fn receipts_from_a_client_that_does_not_own_the_resource_are_ignored() {
+    let e = env().await;
+    let pid = e.program().await;
+    own_evse(&e, "someone-else", "evse-1").await;
+    let (_, _, ev) = e
+        .req(
+            reqwest::Method::POST,
+            "/openadr3/3.1.0/events",
+            &bl(),
+            Some(command_31(&pid, CID, 20.0)),
+        )
+        .await;
+    let eid = ev["id"].as_str().unwrap().to_string();
+    let (s, _, _) = e
+        .req(
+            reqwest::Method::POST,
+            "/openadr3/3.1.0/reports",
+            &ven_tok(),
+            Some(json!({
+                "programID": pid, "eventID": eid, "clientName": "ven-a",
+                "resources": [{"resourceName": "evse-1", "intervals": [{"id": 0, "payloads": [
+                    {"type": "X_CEMS_COMMAND_ID", "values": [CID]},
+                    {"type": "X_CEMS_RECEIPT_SEQ", "values": [1]},
+                    {"type": "X_CEMS_RECEIPT_STATE", "values": ["ACCEPTED"]},
+                    {"type": "X_CEMS_APPLIED_KW", "values": [20.0]}
+                ]}]}]
+            })),
+        )
+        .await;
+    assert!(s.is_success());
+    let snap = e.gw.runtime().snapshot().await.unwrap();
+    assert!(
+        snap.commands[CID].last_receipt.is_none(),
+        "foreign receipt applied"
+    );
 }

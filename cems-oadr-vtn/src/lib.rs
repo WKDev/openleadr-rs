@@ -1552,7 +1552,26 @@ impl Gateway {
                 if let Some(eid) = out.get("eventID").and_then(Value::as_str) {
                     match receipts_from_report(out) {
                         Ok(rs) if !rs.is_empty() => {
-                            if let Err(e) = self.runtime.receipts(eid.to_string(), rs).await {
+                            // Only the VEN that owns the resource may confirm a command on it.
+                            let client = out.get("clientID").and_then(Value::as_str);
+                            let (rs, foreign): (Vec<_>, Vec<_>) = rs.into_iter().partition(|r| {
+                                client.is_some_and(|c| {
+                                    self.notifier.with_visibility(|v| {
+                                        v.owns(c, &format!("x-cems:evse:{}", r.resource_name))
+                                            || v.owns(
+                                                c,
+                                                &format!("x-cems:station:{}", r.resource_name),
+                                            )
+                                    })
+                                })
+                            });
+                            if !foreign.is_empty() {
+                                tracing::warn!(event = %eid, client = ?client, dropped = foreign.len(),
+                                    "receipts for resources this client does not own ignored");
+                            }
+                            if !rs.is_empty()
+                                && let Err(e) = self.runtime.receipts(eid.to_string(), rs).await
+                            {
                                 tracing::warn!(event = %eid, "receipts not applied: {e}");
                             }
                         }
