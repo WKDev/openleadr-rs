@@ -42,7 +42,21 @@ pub struct JwtManager {
     key_id: Option<String>,
     validation: Validation,
     token_url: Url,
+    /// JWKS fetched from `jwks_location`, kept for [`JWKS_TTL`]. Fetching the
+    /// JWKS on every request put a full round trip to the OAuth server in front
+    /// of each API call.
+    jwks_cache: JwksCache,
 }
+
+type KeySet = Vec<(Option<String>, DecodingKey)>;
+
+#[derive(Default)]
+struct JwksCache(tokio::sync::Mutex<Option<(std::time::Instant, Arc<KeySet>)>>);
+
+/// How long a fetched JWKS is reused.
+const JWKS_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+/// A token no cached key verifies triggers a refetch (key rotation), at most this often.
+const JWKS_MIN_REFETCH: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn deserialize_vec_skipping_invalid<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
 where
@@ -361,6 +375,7 @@ impl JwtManager {
             key_id: None,
             validation,
             token_url,
+            jwks_cache: JwksCache::default(),
         }
     }
 
@@ -382,6 +397,7 @@ impl JwtManager {
             key_id,
             validation,
             token_url,
+            jwks_cache: JwksCache::default(),
         }
     }
 
@@ -445,54 +461,66 @@ impl JwtManager {
                 Ok(Self::check_time(token_data.claims)?)
             }
             None => {
-                // Fetch server keys with kid references
-                let keys = self.fetch_keys_with_kid().await;
-
-                if keys.is_empty() {
-                    return Err(OAuthError::new(OAuthErrorType::NoAvailableKeys)
-                        .with_description(
-                            "No usable keys returned from the OAuth server".to_string(),
-                        )
-                        .into());
-                }
-
-                for (kid, decoding_key) in keys.iter() {
-                    let key_ref = kid.as_deref().unwrap_or("no_kid");
-
-                    let token_data =
-                        jsonwebtoken::decode::<Claims>(token, decoding_key, &self.validation);
-
-                    match token_data {
-                        Ok(data) => {
-                            return Ok(Self::check_time(data.claims)?);
+                let keys = self.cached_keys(false).await;
+                match self.verify_with(&keys, token) {
+                    Err(KeyMiss::NoKey) => {
+                        // Possibly rotated keys: refetch (rate limited) and retry once.
+                        let fresh = self.cached_keys(true).await;
+                        if Arc::ptr_eq(&fresh, &keys) {
+                            return Err(KeyMiss::NoKey.into());
                         }
-                        Err(e) => {
-                            use jsonwebtoken::errors::ErrorKind;
-                            match e.kind() {
-                                ErrorKind::InvalidSignature => {
-                                    warn!("JWT signature failed for kid={}: {e}", key_ref);
-                                    // In case of invalid signature, try next key
-                                }
-                                _ => {
-                                    tracing::error!(
-                                        "JWT validation failed for kid={}: {e}",
-                                        key_ref
-                                    );
-                                    // Stop trying, return error
-                                    return Err(OAuthError::new(OAuthErrorType::InvalidGrant)
-                                        .with_description(format!("JWT validation failed: {e}"))
-                                        .into());
-                                }
-                            }
+                        self.verify_with(&fresh, token).map_err(Into::into)
+                    }
+                    r => r.map_err(Into::into),
+                }
+            }
+        }
+    }
+
+    /// The JWKS, fetched again when older than [`JWKS_TTL`], or when `refetch`
+    /// and the cached copy is older than [`JWKS_MIN_REFETCH`].
+    async fn cached_keys(&self, refetch: bool) -> Arc<KeySet> {
+        let mut slot = self.jwks_cache.0.lock().await;
+        if let Some((at, keys)) = slot.as_ref() {
+            let age = at.elapsed();
+            if age < JWKS_TTL && !(refetch && age >= JWKS_MIN_REFETCH) {
+                return keys.clone();
+            }
+        }
+        let keys = Arc::new(self.fetch_keys_with_kid().await);
+        if !keys.is_empty() {
+            *slot = Some((std::time::Instant::now(), keys.clone()));
+        }
+        keys
+    }
+
+    fn verify_with(&self, keys: &KeySet, token: &str) -> Result<Claims, KeyMiss> {
+        if keys.is_empty() {
+            return Err(KeyMiss::NoAvailableKeys);
+        }
+        for (kid, decoding_key) in keys.iter() {
+            let key_ref = kid.as_deref().unwrap_or("no_kid");
+            match jsonwebtoken::decode::<Claims>(token, decoding_key, &self.validation) {
+                Ok(data) => return Self::check_time(data.claims).map_err(KeyMiss::Other),
+                Err(e) => {
+                    use jsonwebtoken::errors::ErrorKind;
+                    match e.kind() {
+                        ErrorKind::InvalidSignature => {
+                            warn!("JWT signature failed for kid={}: {e}", key_ref);
+                            // In case of invalid signature, try next key
+                        }
+                        _ => {
+                            tracing::error!("JWT validation failed for kid={}: {e}", key_ref);
+                            return Err(KeyMiss::Other(
+                                OAuthError::new(OAuthErrorType::InvalidGrant)
+                                    .with_description(format!("JWT validation failed: {e}")),
+                            ));
                         }
                     }
                 }
-
-                Err(OAuthError::new(OAuthErrorType::UnsupportedGrantType)
-                    .with_description("No usable keys found".to_string())
-                    .into())
             }
         }
+        Err(KeyMiss::NoKey)
     }
 
     fn check_time(claims: Claims) -> Result<Claims, OAuthError> {
@@ -608,6 +636,26 @@ impl JwtManager {
         }
 
         keys
+    }
+}
+
+enum KeyMiss {
+    NoAvailableKeys,
+    NoKey,
+    Other(OAuthError),
+}
+
+impl From<KeyMiss> for ResponseOAuthError {
+    fn from(m: KeyMiss) -> Self {
+        match m {
+            KeyMiss::NoAvailableKeys => OAuthError::new(OAuthErrorType::NoAvailableKeys)
+                .with_description("No usable keys returned from the OAuth server".to_string())
+                .into(),
+            KeyMiss::NoKey => OAuthError::new(OAuthErrorType::UnsupportedGrantType)
+                .with_description("No usable keys found".to_string())
+                .into(),
+            KeyMiss::Other(e) => e.into(),
+        }
     }
 }
 
