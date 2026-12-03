@@ -1048,3 +1048,59 @@ async fn service_call_uses_the_command_guard() {
     assert_eq!(c.op, "CREATE");
     assert_eq!(c.object["id"].as_str(), Some(id.as_str()));
 }
+
+#[tokio::test]
+async fn hidden_command_events_do_not_shorten_list_pages() {
+    let e = env().await;
+    let pid = e.program().await;
+    let (_, _, ev) = e
+        .req(
+            reqwest::Method::POST,
+            "/openadr3/3.1.0/events",
+            &bl(),
+            Some(command_31(&pid, CID, 20.0)),
+        )
+        .await;
+    let eid = ev["id"].as_str().unwrap().to_string();
+    for name in ["plain-a", "plain-b"] {
+        let (s, _, _) = e
+            .req(
+                reqwest::Method::POST,
+                "/openadr3/3.1.0/events",
+                &bl(),
+                Some(json!({"programID": pid, "eventName": name,
+                    "intervals": [{"id": 0, "payloads": [{"type": "PRICE", "values": [1.0]}]}]})),
+            )
+            .await;
+        assert!(s.is_success());
+    }
+    let (s, _, _) = e
+        .req(
+            reqwest::Method::DELETE,
+            &format!("/openadr3/3.1.0/events/{eid}"),
+            &bl(),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let mut seen = Vec::new();
+    for skip in 0..3 {
+        let (_, _, page) = e
+            .req(
+                reqwest::Method::GET,
+                &format!("/openadr3/3.1.0/events?skip={skip}&limit=1"),
+                &bl(),
+                None,
+            )
+            .await;
+        let page = page.as_array().unwrap().clone();
+        if skip < 2 {
+            assert_eq!(page.len(), 1, "page {skip} must be full: {page:?}");
+            seen.push(page[0]["eventName"].as_str().unwrap().to_string());
+        } else {
+            assert!(page.is_empty());
+        }
+    }
+    seen.sort();
+    assert_eq!(seen, ["plain-a", "plain-b"]);
+}

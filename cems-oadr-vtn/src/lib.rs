@@ -1174,6 +1174,20 @@ impl Gateway {
                         .and_then(Value::as_str)
                         .is_none_or(|id| !hidden.contains(id))
                 });
+                // Upstream pages count hidden events. A page shortened by hiding
+                // reads as the last page and a client misses later events (e.g. its
+                // heartbeat); offsets also drift. Page over visible events only.
+                if !hidden.is_empty() && rt.id.is_none() {
+                    match self
+                        .visible_event_page(&rt.path, &upstream_query, &hidden, auth.as_deref())
+                        .await
+                    {
+                        Ok(v) => *items = v,
+                        Err(e) => {
+                            return problem(StatusCode::BAD_GATEWAY, "Bad Gateway", e.to_string());
+                        }
+                    }
+                }
             }
             if shape == Shape::V301 && caller.role() == Role::Ven && caller.has("read_all") {
                 self.narrow(kind, items, &caller, auth.as_deref()).await;
@@ -1384,6 +1398,50 @@ impl Gateway {
     /// BL DELETE of a command event: the VEN is told (DELETE notification),
     /// the engine records `Deleted`, and the object stays upstream until the
     /// 72 h retention ends so late receipts still land.
+    /// The `skip`/`limit` page of the event list counted over visible events,
+    /// read from upstream in full pages.
+    async fn visible_event_page(
+        &self,
+        path: &str,
+        query: &str,
+        hidden: &BTreeSet<String>,
+        auth: Option<&str>,
+    ) -> Result<Vec<Value>, GatewayError> {
+        const UP: usize = 50;
+        let mut skip = 0usize;
+        let mut limit = UP;
+        let mut rest = Vec::new();
+        for kv in query.split('&').filter(|kv| !kv.is_empty()) {
+            match kv.split_once('=') {
+                Some(("skip", v)) => skip = v.parse().unwrap_or(0),
+                Some(("limit", v)) => limit = v.parse().unwrap_or(UP),
+                _ => rest.push(kv),
+            }
+        }
+        let rest = rest.join("&");
+        let mut visible = Vec::new();
+        let mut up_skip = 0usize;
+        while visible.len() < skip + limit && up_skip < 100_000 {
+            let sep = if rest.is_empty() { "" } else { "&" };
+            let pq = format!("{path}?{rest}{sep}skip={up_skip}&limit={UP}");
+            let r = self.call(Method::GET, &pq, auth, None).await?;
+            let Some(Value::Array(page)) = r.json() else {
+                break;
+            };
+            let n = page.len();
+            visible.extend(page.into_iter().filter(|e| {
+                e.get("id")
+                    .and_then(Value::as_str)
+                    .is_none_or(|id| !hidden.contains(id))
+            }));
+            if n < UP {
+                break;
+            }
+            up_skip += UP;
+        }
+        Ok(visible.into_iter().skip(skip).take(limit).collect())
+    }
+
     async fn delete_command_event(&self, id: &str, auth: Option<&str>, shape: Shape) -> Response {
         let version = if shape == Shape::V301 {
             "3.0.1"
