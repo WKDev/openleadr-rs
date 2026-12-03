@@ -168,6 +168,44 @@ proptest! {
         }
     }
 
+    /// VTN-05: a receipt whose sequence does not exceed the last applied one,
+    /// and any receipt after a terminal state, leaves the command untouched,
+    /// whatever the arrival order.
+    #[test]
+    fn vtn_05_stale_and_post_terminal_receipts_change_nothing(
+        rs in proptest::collection::vec((0u32..8, 0u8..6), 0..40),
+    ) {
+        let mut e = VtnEngine::new(ProgramRules::default(), EngineLimits::default());
+        let wall = workload::base_wall();
+        let env = workload::envelope(0);
+        let cid = env.command_id.clone();
+        e.apply(&Input::CommandIntent { envelope: env }, wall, Some(Duration::ZERO));
+        e.apply(
+            &Input::CommandIssued { command_id: cid.clone(), event_id: workload::event_id(0) },
+            wall,
+            Some(Duration::ZERO),
+        );
+        e.apply(&Input::Notified { event_id: workload::event_id(0) }, wall, Some(Duration::ZERO));
+        for (seq, st) in rs {
+            let before = e.state.commands[&cid].clone();
+            let mut r = Receipt::new("evse-0", cid.clone(), seq, state_of(st));
+            r.reason_code = Some(ReasonCode::Internal);
+            r.superseded_by = Some("x".into());
+            e.apply(
+                &Input::Receipts { event_id: workload::event_id(0), receipts: vec![r] },
+                wall,
+                Some(Duration::ZERO),
+            );
+            let after = &e.state.commands[&cid];
+            if before.state.is_terminal() || seq <= before.state.last_seq() {
+                prop_assert_eq!(&after.state, &before.state);
+                prop_assert_eq!(&after.last_receipt, &before.last_receipt);
+            } else {
+                prop_assert!(after.state.rank() >= before.state.rank());
+            }
+        }
+    }
+
     /// Every live command is terminal once its deadline passed.
     #[test]
     fn deadlines_always_end_commands(ops in proptest::collection::vec(arb_op(), 0..60)) {

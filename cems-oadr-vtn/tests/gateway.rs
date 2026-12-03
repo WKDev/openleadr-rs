@@ -459,7 +459,7 @@ async fn profile_and_version_negotiation() {
 }
 
 #[tokio::test]
-async fn v301_02_command_tracked_idempotent_and_immutable() {
+async fn v301_02_vtn_04_command_tracked_idempotent_and_immutable() {
     let e = env().await;
     let pid = e.program().await;
     let (s, _, v) = e
@@ -847,8 +847,9 @@ async fn t301_04_token_relay_maps_scope_names() {
     assert_eq!(v["scope"], "read_all write_reports write_subscriptions");
 }
 
+// T301-03: a 3.0.1 VEN with read_all sees only its own and untargeted events.
 #[tokio::test]
-async fn v301_ven_read_all_is_narrowed() {
+async fn t301_03_ven_read_all_is_narrowed() {
     let e = env().await;
     let pid = e.program().await;
     e.req(reqwest::Method::POST, "/openadr3/3.1.0/vens", &bl(), Some(json!({
@@ -1167,4 +1168,273 @@ async fn receipts_from_a_client_that_does_not_own_the_resource_are_ignored() {
         snap.commands[CID].last_receipt.is_none(),
         "foreign receipt applied"
     );
+}
+
+fn ven_token_for(client: &str) -> String {
+    format!(
+        "Bearer {}",
+        jwt(
+            client,
+            "read_targets read_ven_objects write_reports write_subscriptions write_vens"
+        )
+    )
+}
+
+fn receipt_report(pid: &str, eid: &str, evse: &str, cid: &str, seq: i64) -> Value {
+    json!({
+        "programID": pid, "eventID": eid, "clientName": "ven-a", "reportName": "receipt-1",
+        "resources": [{"resourceName": evse, "intervals": [{"id": 0, "payloads": [
+            {"type": "X_CEMS_COMMAND_ID", "values": [cid]},
+            {"type": "X_CEMS_RECEIPT_SEQ", "values": [seq]},
+            {"type": "X_CEMS_RECEIPT_STATE", "values": ["ACCEPTED"]},
+            {"type": "X_CEMS_APPLIED_KW", "values": [20.0]}
+        ]}]}]
+    })
+}
+
+#[tokio::test]
+async fn vtn_03_command_envelope_target_ttl_name_and_immutability() {
+    let e = env().await;
+    // A program whose X_CEMS_MAX_TTL is 30 s.
+    let rules = cems_oadr31c::profile::ProgramRules {
+        max_ttl: Duration::from_secs(30),
+        ..Default::default()
+    };
+    let (s, _, p) = e
+        .req(
+            reqwest::Method::POST,
+            "/openadr3/3.1.0/programs",
+            &bl(),
+            Some(json!({
+                "objectType": "PROGRAM", "programName": "short-ttl",
+                "attributes": rules.to_attributes()
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    let pid = p["id"].as_str().unwrap().to_string();
+
+    let auth = bl();
+    let post = |body: Value| {
+        e.req(
+            reqwest::Method::POST,
+            "/openadr3/3.1.0/events",
+            &auth,
+            Some(body),
+        )
+    };
+    let tracked = |cid: &'static str| {
+        let e = &e;
+        async move {
+            e.gw.runtime()
+                .snapshot()
+                .await
+                .unwrap()
+                .commands
+                .contains_key(cid)
+        }
+    };
+
+    // Two targets: stored upstream (VENs answer REJECTED), never tracked as a command.
+    const C_TWO: &str = "00000000-0000-4000-8000-0000000000a1";
+    let mut two = command_31(&pid, C_TWO, 10.0);
+    two["intervalPeriod"]["duration"] = json!("PT30S");
+    two["targets"] = json!(["x-cems:evse:evse-1", "x-cems:evse:evse-2"]);
+    post(two).await;
+    assert!(!tracked(C_TWO).await, "two targets must not be a command");
+
+    // Duration above the program's X_CEMS_MAX_TTL: not tracked.
+    const C_LONG: &str = "00000000-0000-4000-8000-0000000000a2";
+    let mut long = command_31(&pid, C_LONG, 10.0);
+    long["intervalPeriod"]["duration"] = json!("PT31S");
+    post(long).await;
+    assert!(
+        !tracked(C_LONG).await,
+        "duration > max TTL must not be a command"
+    );
+
+    // Exactly the maximum, one target: tracked; eventName is the instruction ref.
+    const C_OK: &str = "00000000-0000-4000-8000-0000000000a3";
+    let mut ok = command_31(&pid, C_OK, 10.0);
+    ok["intervalPeriod"]["duration"] = json!("PT30S");
+    ok["eventName"] = json!("instr:vtn-03");
+    let (s, _, ev) = post(ok.clone()).await;
+    assert_eq!(s, StatusCode::CREATED, "{ev}");
+    assert!(tracked(C_OK).await);
+    let eid = ev["id"].as_str().unwrap().to_string();
+    let stream = e.gw.runtime().read_stream(0).await.unwrap();
+    assert!(stream.iter().any(|(_, i)| matches!(
+        i,
+        StreamItem::CommandState { command_id, instruction_ref, .. }
+            if command_id == C_OK && instruction_ref == "instr:vtn-03"
+    )));
+
+    // A PUT that changes the command body is refused and the stored event is unchanged.
+    let mut changed = ok.clone();
+    changed["intervals"][0]["payloads"][2]["values"] = json!([11.0]);
+    let (s, _, _) = e
+        .req(
+            reqwest::Method::PUT,
+            &format!("/openadr3/3.1.0/events/{eid}"),
+            &bl(),
+            Some(changed),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    let stored = e.store.lock().unwrap().colls["events"][&eid].clone();
+    assert_eq!(stored["intervals"], ok["intervals"]);
+}
+
+#[tokio::test]
+async fn vtn_13_resent_report_is_applied_once() {
+    let e = env().await;
+    let pid = e.program().await;
+    own_evse(&e, "ven-client", "evse-1").await;
+    let (_, _, ev) = e
+        .req(
+            reqwest::Method::POST,
+            "/openadr3/3.1.0/events",
+            &bl(),
+            Some(command_31(&pid, CID, 20.0)),
+        )
+        .await;
+    let eid = ev["id"].as_str().unwrap().to_string();
+    for _ in 0..3 {
+        let (s, _, v) = e
+            .req(
+                reqwest::Method::POST,
+                "/openadr3/3.1.0/reports",
+                &ven_tok(),
+                Some(receipt_report(&pid, &eid, "evse-1", CID, 1)),
+            )
+            .await;
+        assert!(s.is_success(), "{v}");
+    }
+    let stream = e.gw.runtime().read_stream(0).await.unwrap();
+    let applied = stream
+        .iter()
+        .filter(|(_, i)| {
+            matches!(
+                i,
+                StreamItem::CommandState {
+                    receipt: Some(_),
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(applied, 1, "the same receipt must be applied once");
+    let snap = e.gw.runtime().snapshot().await.unwrap();
+    assert_eq!(snap.commands[CID].last_receipt.as_ref().unwrap().seq, 1);
+}
+
+#[tokio::test]
+async fn t301_07_mixed_version_vens_get_the_same_flow_and_stay_isolated() {
+    let e = env().await;
+    let pid = e.program().await;
+    own_evse(&e, "ven-31", "evse-1").await;
+    own_evse(&e, "ven-301", "evse-2").await;
+    const C1: &str = "00000000-0000-4000-8000-0000000000b1";
+    const C2: &str = "00000000-0000-4000-8000-0000000000b2";
+    let mut ids = Vec::new();
+    for (cid, evse) in [(C1, "evse-1"), (C2, "evse-2")] {
+        let mut c = command_31(&pid, cid, 10.0);
+        c["targets"] = json!([format!("x-cems:evse:{evse}")]);
+        let (s, _, ev) = e
+            .req(
+                reqwest::Method::POST,
+                "/openadr3/3.1.0/events",
+                &bl(),
+                Some(c),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{ev}");
+        ids.push(ev["id"].as_str().unwrap().to_string());
+    }
+    let t31 = ven_token_for("ven-31");
+    let t301 = format!(
+        "Bearer {}",
+        jwt(
+            "ven-301",
+            "read_all write_reports write_subscriptions write_vens"
+        )
+    );
+
+    // Each VEN is served its own command in its own base version. Target
+    // narrowing on the 3.1.0 path belongs to the upstream VTN (the mock lists
+    // everything), so only presence is asserted there; the 3.0.1 path is
+    // narrowed by the gateway for read_all.
+    let (_, _, l31) = e
+        .req(reqwest::Method::GET, "/openadr3/3.1.0/events", &t31, None)
+        .await;
+    let mine31 = l31
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["id"] == json!(ids[0]))
+        .expect("3.1 VEN sees its command");
+    assert_eq!(mine31["targets"], json!(["x-cems:evse:evse-1"]));
+    let (_, _, l301) = e
+        .req(reqwest::Method::GET, "/openadr3/3.0.1/events", &t301, None)
+        .await;
+    assert_eq!(l301.as_array().unwrap().len(), 1, "{l301}");
+    assert_eq!(l301[0]["id"], json!(ids[1]));
+    assert_eq!(l301[0]["targets"][0]["values"][0], "evse-2");
+
+    // Both confirm their command; the engine tracks both identically.
+    for (t, path, eid, evse, cid) in [
+        (&t31, "3.1.0", &ids[0], "evse-1", C1),
+        (&t301, "3.0.1", &ids[1], "evse-2", C2),
+    ] {
+        let (s, _, v) = e
+            .req(
+                reqwest::Method::POST,
+                &format!("/openadr3/{path}/reports"),
+                t,
+                Some(receipt_report(&pid, eid, evse, cid, 1)),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{path}: {v}");
+    }
+    let snap = e.gw.runtime().snapshot().await.unwrap();
+    for cid in [C1, C2] {
+        assert!(
+            matches!(snap.commands[cid].state, WireState::Active { .. }),
+            "{cid}: {:?}",
+            snap.commands[cid].state
+        );
+    }
+
+    // Neither VEN sees the other's VEN or resource objects.
+    // (The 3.1.0 path is filtered by the upstream VTN, which the mock does not
+    // model, so the isolation check covers the path the gateway itself narrows.)
+    for (t, base, own_client) in [(&t301, "3.0.1", "ven-301")] {
+        for coll in ["vens", "resources"] {
+            let (s, _, v) = e
+                .req(
+                    reqwest::Method::GET,
+                    &format!("/openadr3/{base}/{coll}"),
+                    t,
+                    None,
+                )
+                .await;
+            assert_eq!(s, StatusCode::OK, "{base}/{coll}: {v}");
+            let text = v.to_string();
+            let other = if own_client == "ven-31" {
+                "evse-2"
+            } else {
+                "evse-1"
+            };
+            let other_client = if own_client == "ven-31" {
+                "ven-301"
+            } else {
+                "ven-31"
+            };
+            assert!(!text.contains(other), "{base}/{coll} leaks {other}: {text}");
+            assert!(
+                !text.contains(other_client),
+                "{base}/{coll} leaks {other_client}: {text}"
+            );
+        }
+    }
 }
